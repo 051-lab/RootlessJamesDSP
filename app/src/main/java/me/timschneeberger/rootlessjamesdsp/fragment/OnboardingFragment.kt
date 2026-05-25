@@ -27,6 +27,7 @@ import me.timschneeberger.rootlessjamesdsp.activity.MainActivity
 import me.timschneeberger.rootlessjamesdsp.activity.OnboardingActivity.Companion.EXTRA_ROOTLESS_REDO_ADB_SETUP
 import me.timschneeberger.rootlessjamesdsp.activity.OnboardingActivity.Companion.EXTRA_ROOT_SETUP_DUMP_PERM
 import me.timschneeberger.rootlessjamesdsp.databinding.OnboardingFragmentBinding
+import me.timschneeberger.rootlessjamesdsp.flavor.CrashlyticsImpl
 import me.timschneeberger.rootlessjamesdsp.flavor.RootShellImpl
 import me.timschneeberger.rootlessjamesdsp.service.RootAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
@@ -389,6 +390,7 @@ class OnboardingFragment : Fragment() {
                 setOnCheckChangedListener {
                     Timber.d("Should share crash reports? $it")
                     prefsApp.set(R.string.key_share_crash_reports, it)
+                    CrashlyticsImpl.setCollectionEnabled(it)
                 }
             }
         }

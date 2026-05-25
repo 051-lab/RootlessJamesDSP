@@ -4,10 +4,25 @@ import com.google.firebase.crashlytics.ktx.crashlytics
 import com.google.firebase.ktx.Firebase
 
 object CrashlyticsImpl {
-    fun setCollectionEnabled(on: Boolean) = Firebase.crashlytics.setCrashlyticsCollectionEnabled(on)
-    fun setCustomKey(key: String, value: String) = Firebase.crashlytics.setCustomKey(key, value)
-    fun setCustomKey(key: String, value: Int) = Firebase.crashlytics.setCustomKey(key, value)
-    fun log(msg: String) = Firebase.crashlytics.log(msg)
-    fun recordException(t: Throwable) = Firebase.crashlytics.recordException(t)
-    fun sendUnsentReports() = Firebase.crashlytics.sendUnsentReports()
+    private var collectionEnabled = false
+
+    fun setCollectionEnabled(on: Boolean) {
+        collectionEnabled = on
+        Firebase.crashlytics.setCrashlyticsCollectionEnabled(on)
+    }
+
+    fun setCustomKey(key: String, value: String) {
+        if (collectionEnabled)
+            Firebase.crashlytics.setCustomKey(key, value)
+    }
+
+    fun setCustomKey(key: String, value: Int) {
+        if (collectionEnabled)
+            Firebase.crashlytics.setCustomKey(key, value)
+    }
+
+    fun recordException(t: Throwable) {
+        if (collectionEnabled)
+            Firebase.crashlytics.recordException(t)
+    }
 }

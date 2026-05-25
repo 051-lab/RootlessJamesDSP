@@ -22,6 +22,7 @@
 </p>
 <p align="center">
   <a href="#limitations">Limitations</a> •
+  <a href="#privacy">Privacy</a> •
   <a href="#spotify-support-patch">Spotify patch</a> •
   <a href="#downloads">Downloads</a> •
   <a href="#credits">Credits</a>
@@ -83,6 +84,12 @@ Changes regarding Android 15 and up
 * Due to google adding a privacy focused feature regarding screen sharing. 
 * Notifications (and probably other things) get hidden by the system.
 * To fix this enabling "Disable screen share protetion" in developer options is necessary
+
+## Privacy
+
+The Google Play/full build can send crash reports through Firebase Crashlytics only after the user explicitly enables this option during onboarding or in settings. Reports include crash stack traces and basic build/locale diagnostic information; DSP setting values, custom AutoEQ endpoints, and general application logs are not included.
+
+The F-Droid build does not include Crashlytics collection.
 
 ## Spotify support patch
 > **Note** This patch is universal and may also work with other apps than Spotify.

@@ -158,27 +158,24 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
         profileManager = ProfileManager()
 
         if(!BuildConfig.FOSS_ONLY) {
-            // Soft-disable crashlytics in debug mode by default on each launch
-            if (BuildConfig.DEBUG) {
-                prefs.set(R.string.key_share_crash_reports, false)
-            }
-
             val crashlytics = prefs.get<Boolean>(R.string.key_share_crash_reports)
             Timber.d("Crashlytics enabled? $crashlytics")
             CrashlyticsImpl.setCollectionEnabled(crashlytics)
 
-            CrashlyticsImpl.setCustomKey("buildType", BuildConfig.BUILD_TYPE)
-            CrashlyticsImpl.setCustomKey("buildCommit", BuildConfig.COMMIT_SHA)
-            CrashlyticsImpl.setCustomKey("flavor", BuildConfig.FLAVOR)
-            try {
-                CrashlyticsImpl.setCustomKey(
-                    "language",
-                    resources.configuration.locales.get(0).language
-                )
-            }
-            catch (ex: Exception) {
-                // Just in case the locale array is empty
-                Timber.e(ex)
+            if (crashlytics) {
+                CrashlyticsImpl.setCustomKey("buildType", BuildConfig.BUILD_TYPE)
+                CrashlyticsImpl.setCustomKey("buildCommit", BuildConfig.COMMIT_SHA)
+                CrashlyticsImpl.setCustomKey("flavor", BuildConfig.FLAVOR)
+                try {
+                    CrashlyticsImpl.setCustomKey(
+                        "language",
+                        resources.configuration.locales.get(0).language
+                    )
+                }
+                catch (ex: Exception) {
+                    // Just in case the locale array is empty
+                    Timber.e(ex)
+                }
             }
         }
 
@@ -288,22 +285,9 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
         PlutoRoomsDBWatcher.watch("blocked_apps.db", AppBlocklistDatabase::class.java)
     }
 
-    /** A tree which logs important information for crash reporting.  */
+    /** A tree which records throwable failures without uploading general application logs. */
     private class CrashReportingTree : DebugTree() {
-        private fun priorityAsString(priority: Int): String {
-            return when(priority){
-                Log.VERBOSE -> "V"
-                Log.DEBUG -> "D"
-                Log.INFO -> "I"
-                Log.WARN -> "W"
-                Log.ERROR -> "E"
-                Log.ASSERT -> "A"
-                else -> "?"
-            }
-        }
-
         override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
-            CrashlyticsImpl.log("[${priorityAsString(priority)}] ${tag ?: "???"}: $message")
             t?.takeIf { priority >= Log.WARN }?.let(CrashlyticsImpl::recordException)
         }
     }
