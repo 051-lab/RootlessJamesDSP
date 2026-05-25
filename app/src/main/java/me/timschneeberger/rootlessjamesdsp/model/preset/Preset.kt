@@ -11,16 +11,14 @@ import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.broadcastPresetLoadEvent
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.toast
+import me.timschneeberger.rootlessjamesdsp.utils.xml.SecureXml
 import me.timschneeberger.rootlessjamesdsp.utils.storage.Tar
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
-import org.xml.sax.SAXException
 import timber.log.Timber
 import java.io.File
 import java.io.FileInputStream
-import java.io.IOException
 import java.io.InputStream
-import javax.xml.parsers.DocumentBuilderFactory
 
 class Preset(val name: String, externalPath: File? = null): KoinComponent {
     private val ctx: Context by inject()
@@ -205,9 +203,7 @@ class Preset(val name: String, externalPath: File? = null): KoinComponent {
             if (!xmlFile.exists())
                 return null
             try {
-                val factory = DocumentBuilderFactory.newInstance()
-                val builder = factory.newDocumentBuilder()
-                val doc = builder.parse(FileInputStream(xmlFile))
+                val doc = FileInputStream(xmlFile).use(SecureXml::parse)
                 val nodes = doc.getElementsByTagName("string")
 
                 for(i in 0 until nodes.length) {
@@ -221,10 +217,7 @@ class Preset(val name: String, externalPath: File? = null): KoinComponent {
                         }
                     }
                 }
-            } catch (e: SAXException) {
-                Timber.w(e)
-            }
-            catch (e: IOException) {
+            } catch (e: Exception) {
                 Timber.w(e)
             }
             return null
