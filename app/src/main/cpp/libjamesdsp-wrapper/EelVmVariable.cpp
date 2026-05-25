@@ -8,6 +8,11 @@
 #include <Log.h>
 
 EelVmVariable::EelVmVariable(JNIEnv *env, const char *name, const char *value, bool isString) : IJavaObject(env) {
+    if (name == nullptr || value == nullptr)
+    {
+        LOGE("EelVmVariable::ctor: name or value is null");
+        return;
+    }
 
     auto arrayClass = _env->FindClass("me/timschneeberger/rootlessjamesdsp/interop/structure/EelVmVariable");
     if (arrayClass == nullptr)
@@ -21,12 +26,16 @@ EelVmVariable::EelVmVariable(JNIEnv *env, const char *name, const char *value, b
     if (methodInit == nullptr)
     {
         LOGE("JArrayList::ctor: EelVmVariable<init>(Ljava/lang/String;Ljava/lang/String;Z)V method not found");
+        _env->DeleteLocalRef(arrayClass);
         return;
     }
 
     auto jName = _env->NewStringUTF(name);
     auto jValue = _env->NewStringUTF(value);
     innerObject = _env->NewObject(arrayClass, methodInit, jName, jValue, isString);
+    _env->DeleteLocalRef(jName);
+    _env->DeleteLocalRef(jValue);
+    _env->DeleteLocalRef(arrayClass);
 
     if (innerObject == nullptr)
     {

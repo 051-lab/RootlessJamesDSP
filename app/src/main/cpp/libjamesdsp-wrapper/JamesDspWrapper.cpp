@@ -116,14 +116,13 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
 
 
     auto* _dsp = (JamesDSPLib*)malloc(sizeof(JamesDSPLib));
-    memset(_dsp, 0, sizeof(JamesDSPLib));
-
     if(!_dsp)
     {
         LOGE("JamesDspWrapper::ctor: Failed to allocate memory for libjamesdsp class object");
         delete self;
-        return 1;
+        return 0;
     }
+    memset(_dsp, 0, sizeof(JamesDSPLib));
 
     JamesDSPGlobalMemoryAllocation();
     JamesDSPInit(_dsp, 128, 48000);
@@ -607,6 +606,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
     LiveProgDisable(dsp);
 
     const char *nativeString = env->GetStringUTFChars(liveprogContent, nullptr);
+    if(nativeString == nullptr)
+        return false;
+
     if(strlen(nativeString) < 1) {
         LOGD("JamesDspWrapper::setLiveprog: empty file")
         env->ReleaseStringUTFChars(liveprogContent, nativeString);
@@ -631,9 +633,10 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
         LOGW("JamesDspWrapper::setLiveprog: %s", checkErrorCode(ret));
     }
 
-    jstring errorStringJni = env->NewStringUTF(errorString);
+    jstring errorStringJni = errorString == nullptr ? nullptr : env->NewStringUTF(errorString);
     env->CallVoidMethod(wrapper->callbackInterface, wrapper->callbackOnLiveprogResult, ret, id, errorStringJni);
-    env->DeleteLocalRef(errorStringJni);
+    if(errorStringJni != nullptr)
+        env->DeleteLocalRef(errorStringJni);
 
     if(enable)
         LiveProgEnable(dsp);
@@ -663,15 +666,13 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_enumerateEelVar
             if (ctx->varTable_Names[i][j])
             {
                 const char* name = ctx->varTable_Names[i][j];
-                const char* value;
+                std::string value = isString
+                        ? std::string(valid)
+                        : std::to_string(ctx->varTable_Values[i][j]);
 
-                if(isString)
-                    value = valid;
-                else
-                    value = std::to_string(ctx->varTable_Values[i][j]).c_str();
-
-                auto var = EelVmVariable(env, name, value, isString);
-                array.add(var.getJavaReference());
+                auto var = EelVmVariable(env, name, value.c_str(), isString);
+                if(var.isValid())
+                    array.add(var.getJavaReference());
             }
         }
     }
