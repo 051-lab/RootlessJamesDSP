@@ -14,8 +14,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verify:
+    name: Verify pull request
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Validate Gradle Wrapper
+        uses: gradle/wrapper-validation-action@v3
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: adopt
+
+      - name: Run unit tests and debug variant builds
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon \
+            testRootlessFdroidDebugUnitTest \
+            assembleRootlessFdroidDebug \
+            assembleRootlessFullDebug \
+            assembleRootFdroidDebug \
+            assembleRootFullDebug
+
   build:
     name: Build app
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
 
     strategy:
