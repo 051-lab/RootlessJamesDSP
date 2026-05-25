@@ -30,7 +30,7 @@ class SafeFilePathsTest {
     fun archiveEntry_rejectsAbsolutePath() {
         val root = temporaryFolder.newFolder("restore")
 
-        assertNull(SafeFilePaths.archiveEntry(root, root.parentFile.resolve("attack").absolutePath))
+        assertNull(SafeFilePaths.archiveEntry(root, requireNotNull(root.parentFile).resolve("attack").absolutePath))
     }
 
     @Test

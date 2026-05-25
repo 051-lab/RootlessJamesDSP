@@ -76,6 +76,14 @@ class QuickTileService : TileService(),
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun collapseForPermissionRequest(intent: Intent, pendingIntent: PendingIntent) {
+        if(SdkCheck.isUpsideDownCake)
+            startActivityAndCollapse(pendingIntent)
+        else
+            startActivityAndCollapse(intent)
+    }
+
     // Called when the user taps on your tile in an active or inactive state.
     override fun onClick() {
         super.onClick()
@@ -86,10 +94,7 @@ class QuickTileService : TileService(),
 
             // If projection permission request needs to be shown, collapse status bar
             if (isRootless() && app.mediaProjectionStartIntent == null && !hasProjectMediaAppOp() && !SdkCheck.isVanillaIceCream) {
-                if(SdkCheck.isUpsideDownCake)
-                    startActivityAndCollapse(pending)
-                else
-                    startActivityAndCollapse(intent)
+                collapseForPermissionRequest(intent, pending)
             }
             else
                 startActivity(intent)

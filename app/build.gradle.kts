@@ -3,10 +3,10 @@ import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("kotlin-kapt")
     id("com.google.gms.google-services")
     id("com.google.firebase.crashlytics")
     id("com.google.devtools.ksp") version AndroidConfig.kspVersion
+    id("androidx.room") version "2.6.1"
     id("dev.rikka.tools.refine") version AndroidConfig.rikkaRefineVersion
     id("org.jetbrains.kotlin.plugin.serialization") version "2.1.0"
 }
@@ -15,7 +15,7 @@ android {
 
     val SUPPORTED_ABIS = setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
     compileSdk = AndroidConfig.compileSdk
-    project.setProperty("archivesBaseName", "RootlessJamesDSP-v${AndroidConfig.versionName}")
+    base.archivesName.set("RootlessJamesDSP-v${AndroidConfig.versionName}")
 
     defaultConfig {
         targetSdk = AndroidConfig.targetSdk
@@ -99,7 +99,7 @@ android {
             dimension = "version"
 
             manifestPlaceholders["label"] = "JamesDSP"
-            project.setProperty("archivesBaseName", "JamesDSP-v${AndroidConfig.versionName}-${AndroidConfig.versionCode}")
+            base.archivesName.set("JamesDSP-v${AndroidConfig.versionName}-${AndroidConfig.versionCode}")
             applicationId = "james.dsp"
             AndroidConfig.minSdk = 26
             minSdk = AndroidConfig.minSdk
@@ -147,6 +147,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         viewBinding = true
         // Disable unused features
         aidl = false
@@ -161,6 +162,10 @@ android {
         }
     }
     namespace = "me.timschneeberger.rootlessjamesdsp"
+}
+
+room {
+    schemaDirectory("$projectDir/schemas")
 }
 
 // Hooks to upload native symbols to crashlytics automatically
