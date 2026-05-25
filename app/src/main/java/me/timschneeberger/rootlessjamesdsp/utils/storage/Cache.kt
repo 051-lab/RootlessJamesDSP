@@ -48,8 +48,20 @@ object Cache {
         filePath.startsWith(dirPath) || throw RuntimeException()
         return filePath.substring(dirPath.length)
     }
+
+    internal fun resolveReleaseFile(releaseDir: File, cacheFileName: String): File? {
+        if (!cacheFileName.endsWith(".apk", ignoreCase = true)) {
+            return null
+        }
+
+        return SafeFilePaths.directChild(releaseDir, cacheFileName)
+    }
+
     fun getReleaseFile(context: Context, cacheFileName: String): File {
-        return File(ensureCacheDir(context, RELEASE_DIR), cacheFileName).apply {
+        val releaseDir = ensureCacheDir(context, RELEASE_DIR)
+        return requireNotNull(resolveReleaseFile(releaseDir, cacheFileName)) {
+            "Invalid release APK filename"
+        }.apply {
             sdkAbove(Build.VERSION_CODES.N) {
                 // Make readable for package installer
                 val cacheDir = context.cacheDir.parentFile!!.parentFile!!
@@ -162,13 +174,15 @@ object Cache {
         }
 
         private fun getFileAndTypeForUri(uri: Uri): Pair<File, String> {
-            return when (uri.pathSegments?.firstOrNull()) {
-                RELEASE_DIR -> Pair(
-                    File(context!!.cacheDir, uri.encodedPath!!),
-                    "application/vnd.android.package-archive"
-                )
-                else -> throw SecurityException()
+            val segments = uri.pathSegments.orEmpty()
+            if (segments.size != 2 || segments[0] != RELEASE_DIR) {
+                throw SecurityException("Invalid release URI")
             }
+
+            val releaseDir = File(requireNotNull(context).cacheDir, RELEASE_DIR)
+            val file = resolveReleaseFile(releaseDir, segments[1])
+                ?: throw SecurityException("Invalid release URI")
+            return Pair(file, "application/vnd.android.package-archive")
         }
 
         override fun onCreate(): Boolean = true
@@ -203,19 +217,11 @@ object Cache {
         ): Int = unsupported
 
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
-            val openMode = when (mode) {
-                "r" -> ParcelFileDescriptor.MODE_READ_ONLY
-                "w", "wt" -> ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or
-                        ParcelFileDescriptor.MODE_TRUNCATE
-                "wa" -> ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or
-                        ParcelFileDescriptor.MODE_APPEND
-                "rw" -> ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
-                "rwt" -> ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or
-                        ParcelFileDescriptor.MODE_TRUNCATE
-                else -> throw IllegalArgumentException()
+            if (mode != "r") {
+                throw SecurityException("Release APK provider is read-only")
             }
             val file = getFileAndTypeForUri(uri).first
-            return ParcelFileDescriptor.open(file, openMode)
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
     }
 }

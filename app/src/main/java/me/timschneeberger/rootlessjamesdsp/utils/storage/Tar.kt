@@ -118,26 +118,35 @@ object Tar {
 
         fun extract(targetFolder: File) : Map<String, String>? {
             if(targetFolder.exists())
-                targetFolder.delete()
-            targetFolder.mkdirs()
+                targetFolder.deleteRecursively()
+            if (!targetFolder.mkdirs() && !targetFolder.isDirectory) {
+                Timber.e("Extraction failed; unable to create target folder")
+                return null
+            }
 
             val metadataBytes = ByteArrayOutputStream()
             try {
                 process { stream, name ->
+                    val destination = SafeFilePaths.archiveEntry(targetFolder, name)
+                        ?: throw IOException("Archive entry escapes target folder: $name")
                     var count: Int
                     val data = ByteArray(2048)
-                    // create subdirectories in archive entry name
-                    File(targetFolder.absolutePath + "/" + name).parentFile?.mkdirs()
-                    BufferedOutputStream(FileOutputStream(
-                        targetFolder.absolutePath + "/" + name
-                    )).use { dest ->
+
+                    if (name == FILE_METADATA) {
                         while (stream.read(data).also { count = it } != -1) {
-                            if (name == FILE_METADATA)
                                 metadataBytes.write(data, 0, count)
-                            else
-                                dest.write(data, 0, count)
                         }
-                        dest.flush()
+                    } else {
+                        if (destination.parentFile?.mkdirs() == false &&
+                            destination.parentFile?.isDirectory != true) {
+                            throw IOException("Unable to create archive entry directory: $name")
+                        }
+                        BufferedOutputStream(FileOutputStream(destination)).use { dest ->
+                            while (stream.read(data).also { count = it } != -1) {
+                                dest.write(data, 0, count)
+                            }
+                            dest.flush()
+                        }
                     }
                 }
                 metadataBytes.flush()
@@ -145,11 +154,13 @@ object Tar {
             catch(ex: ErrnoException) {
                 Timber.e("Extraction failed; errno=${ex.errno}")
                 Timber.w(ex)
+                targetFolder.deleteRecursively()
                 return null
             }
             catch(ex: IOException) {
                 Timber.e("Extraction failed")
                 Timber.w(ex)
+                targetFolder.deleteRecursively()
                 return null
             }
 

@@ -170,9 +170,21 @@ class BackupManager(private val context: Context): KoinComponent {
         const val META_IS_BACKUP = "is_backup"
 
         private fun isKnownFile(name: String): Boolean {
-            return (name.contains("dsp_") && name.endsWith(".xml")) ||
-                    name.startsWith("profiles/") ||
-                    FileLibraryPreference.types.any { name.contains(it.key) && it.value.any { ext -> name.endsWith(ext) } }
+            val segments = name.split("/")
+            if (segments.size < 2 || segments.any { it.isBlank() || it == "." || it == ".." }) {
+                return false
+            }
+
+            return when (segments.first()) {
+                "shared_prefs" -> segments.size == 2 &&
+                        segments.last().startsWith("dsp_") &&
+                        segments.last().endsWith(".xml")
+                "profiles" -> true
+                else -> segments.size == 2 && FileLibraryPreference.types.any { type ->
+                    segments.first() == type.key &&
+                            type.value.any { ext -> segments.last().endsWith(ext) }
+                }
+            }
         }
 
         fun getBackupFilename(): String {

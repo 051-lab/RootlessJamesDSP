@@ -18,7 +18,16 @@ object StorageUtils {
             return null
         }
 
-        val destinationFile = File(targetDir + File.separatorChar + name)
+        val destinationFile = try {
+            SafeFilePaths.directChild(File(targetDir), name)
+        } catch (ex: Exception) {
+            Timber.e(ex.message)
+            null
+        }
+        if (destinationFile == null) {
+            Timber.e("importFile: unsafe display name rejected")
+            return null
+        }
         try {
             context.contentResolver.openInputStream(uri)?.use { ins ->
                 if(!createFileFromStream(ins, destinationFile))
