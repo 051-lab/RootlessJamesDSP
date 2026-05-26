@@ -68,7 +68,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             val compEnabled = cache.get(R.string.key_compander_enable, false)
             val compTimeConst = cache.get(R.string.key_compander_timeconstant, 0.22f)
             val compGranularity = cache.get(R.string.key_compander_granularity, 2f).toInt()
-            val compTfTransforms = cache.get(R.string.key_compander_tftransforms, "0").toInt()
+            val compTfTransforms = DspParameterParser.parseIntOrDefault(cache.get(R.string.key_compander_tftransforms, "0"), 0)
             val compResponse = cache.get(R.string.key_compander_response, "95.0;200.0;400.0;800.0;1600.0;3400.0;7500.0;0;0;0;0;0;0;0")
 
             cache.select(Constants.PREF_BASS)
@@ -77,8 +77,8 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
             cache.select(Constants.PREF_EQ)
             val eqEnabled = cache.get(R.string.key_eq_enable, false)
-            val eqFilterType = cache.get(R.string.key_eq_filter_type, "0").toInt()
-            val eqInterpolationMode = cache.get(R.string.key_eq_interpolation, "0").toInt()
+            val eqFilterType = DspParameterParser.parseIntOrDefault(cache.get(R.string.key_eq_filter_type, "0"), 0)
+            val eqInterpolationMode = DspParameterParser.parseIntOrDefault(cache.get(R.string.key_eq_interpolation, "0"), 0)
             val eqBands = cache.get(R.string.key_eq_bands, Constants.DEFAULT_EQ)
 
             cache.select(Constants.PREF_GEQ)
@@ -92,7 +92,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
             cache.select(Constants.PREF_REVERB)
             val reverbEnabled = cache.get(R.string.key_reverb_enable, false)
-            val reverbPreset = cache.get(R.string.key_reverb_preset, "0").toInt()
+            val reverbPreset = DspParameterParser.parseIntOrDefault(cache.get(R.string.key_reverb_preset, "0"), 0)
 
             cache.select(Constants.PREF_STEREOWIDE)
             val swEnabled = cache.get(R.string.key_stereowide_enable, false)
@@ -100,7 +100,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
             cache.select(Constants.PREF_CROSSFEED)
             val crossfeedEnabled = cache.get(R.string.key_crossfeed_enable, false)
-            val crossfeedMode = cache.get(R.string.key_crossfeed_mode, "0").toInt()
+            val crossfeedMode = DspParameterParser.parseIntOrDefault(cache.get(R.string.key_crossfeed_mode, "0"), 0)
 
             cache.select(Constants.PREF_TUBE)
             val tubeEnabled = cache.get(R.string.key_tube_enable, false)
@@ -118,7 +118,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             val convolverEnabled = cache.get(R.string.key_convolver_enable, false)
             val convolverFile = cache.get(R.string.key_convolver_file, "")
             val convolverAdvImp = cache.get(R.string.key_convolver_adv_imp, Constants.DEFAULT_CONVOLVER_ADVIMP)
-            val convolverMode = cache.get(R.string.key_convolver_mode, "0").toInt()
+            val convolverMode = DspParameterParser.parseIntOrDefault(cache.get(R.string.key_convolver_mode, "0"), 0)
 
             val targets = cache.changedNamespaces.toTypedArray() + (forceUpdateNamespaces ?: arrayOf())
             targets.forEach {
@@ -153,16 +153,10 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
     fun setMultiEqualizer(enable: Boolean, filterType: Int, interpolationMode: Int, bands: String): Boolean
     {
-        val doubleArray = DoubleArray(30)
-        val array = bands.split(";")
-        for((i, str) in array.withIndex())
-        {
-            val number = str.toDoubleOrNull()
-            if(number == null) {
-                Timber.e("setFirEqualizer: malformed EQ string")
-                return false
-            }
-            doubleArray[i] = number
+        val doubleArray = DspParameterParser.parseFiniteDoubleArray(bands, 30)
+        if (doubleArray == null) {
+            Timber.e("setMultiEqualizer: malformed EQ string")
+            return false
         }
 
         return setMultiEqualizerInternal(enable, filterType, interpolationMode, doubleArray)
@@ -170,16 +164,10 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
     fun setCompander(enable: Boolean, timeConstant: Float, granularity: Int, tfTransforms: Int, bands: String): Boolean
     {
-        val doubleArray = DoubleArray(14)
-        val array = bands.split(";")
-        for((i, str) in array.withIndex())
-        {
-            val number = str.toDoubleOrNull()
-            if(number == null) {
-                Timber.e("setCompander: malformed string")
-                return false
-            }
-            doubleArray[i] = number
+        val doubleArray = DspParameterParser.parseFiniteDoubleArray(bands, 14)
+        if (doubleArray == null) {
+            Timber.e("setCompander: malformed string")
+            return false
         }
 
         return setCompanderInternal(enable, timeConstant, granularity, tfTransforms, doubleArray)

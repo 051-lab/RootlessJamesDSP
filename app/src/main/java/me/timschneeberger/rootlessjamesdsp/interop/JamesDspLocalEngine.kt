@@ -3,6 +3,7 @@ package me.timschneeberger.rootlessjamesdsp.interop
 import android.content.Context
 import android.content.Intent
 import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
+import me.timschneeberger.rootlessjamesdsp.utils.audio.AudioBufferContracts
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import timber.log.Timber
@@ -40,49 +41,37 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
     // Processing
     fun processInt16(input: ShortArray, output: ShortArray, offset: Int = -1, length: Int = -1)
     {
+        val slice = AudioBufferContracts.validateStereoSlice(input.size, output.size, offset, length)
         if(!enabled || handle == 0L)
         {
-            if(offset < 0 && length < 0) {
-                input.copyInto(output)
-            }
-            else {
-                input.copyInto(output, 0, offset, offset + length)
-            }
+            input.copyInto(output, 0, slice.offset, slice.offset + slice.length)
         }
         else {
-            JamesDspWrapper.processInt16(handle, input, output, offset, length)
+            JamesDspWrapper.processInt16(handle, input, output, slice.offset, slice.length)
         }
     }
 
     fun processInt32(input: IntArray, output: IntArray, offset: Int = -1, length: Int = -1)
     {
+        val slice = AudioBufferContracts.validateStereoSlice(input.size, output.size, offset, length)
         if(!enabled || handle == 0L)
         {
-            if(offset < 0 && length < 0) {
-                input.copyInto(output)
-            }
-            else {
-                input.copyInto(output, 0, offset, offset + length)
-            }
+            input.copyInto(output, 0, slice.offset, slice.offset + slice.length)
         }
         else {
-            JamesDspWrapper.processInt32(handle, input, output, offset, length)
+            JamesDspWrapper.processInt32(handle, input, output, slice.offset, slice.length)
         }
     }
 
     fun processFloat(input: FloatArray, output: FloatArray, offset: Int = -1, length: Int = -1)
     {
+        val slice = AudioBufferContracts.validateStereoSlice(input.size, output.size, offset, length)
         if(!enabled || handle == 0L)
         {
-            if(offset < 0 && length < 0) {
-                input.copyInto(output)
-            }
-            else {
-                input.copyInto(output, 0, offset, offset + length)
-            }
+            input.copyInto(output, 0, slice.offset, slice.offset + slice.length)
         }
         else {
-            JamesDspWrapper.processFloat(handle, input, output, offset, length)
+            JamesDspWrapper.processFloat(handle, input, output, slice.offset, slice.length)
         }
     }
 

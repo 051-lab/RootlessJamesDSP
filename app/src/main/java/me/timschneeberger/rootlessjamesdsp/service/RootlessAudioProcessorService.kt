@@ -49,6 +49,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.Constants.ACTION_SAMPLE_RATE_UP
 import me.timschneeberger.rootlessjamesdsp.utils.Constants.ACTION_SERVICE_HARD_REBOOT_CORE
 import me.timschneeberger.rootlessjamesdsp.utils.Constants.ACTION_SERVICE_RELOAD_LIVEPROG
 import me.timschneeberger.rootlessjamesdsp.utils.Constants.ACTION_SERVICE_SOFT_REBOOT_CORE
+import me.timschneeberger.rootlessjamesdsp.utils.audio.AudioBufferContracts
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.CompatExtensions.getParcelableAs
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
@@ -62,6 +63,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.sdkAbove
 import org.koin.android.ext.android.inject
 import timber.log.Timber
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 
 @RequiresApi(Build.VERSION_CODES.Q)
@@ -76,7 +78,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private var mediaProjectionStartIntent: Intent? = null
 
     // Processing
-    private var recreateRecorderRequested = false
+    private val recreateRecorderRequested = AtomicBoolean(false)
     private var recorderThread: Thread? = null
     private lateinit var engine: JamesDspLocalEngine
     private val isRunning: Boolean
@@ -87,14 +89,19 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private var sessionLossRetryCount = 0
 
     // Idle detection
+    @Volatile
     private var isProcessorIdle = false
+    @Volatile
     private var suspendOnIdle = false
 
     // Exclude restricted apps flag
+    @Volatile
     private var excludeRestrictedSessions = false
 
     // Termination flags
+    @Volatile
     private var isProcessorDisposing = false
+    @Volatile
     private var isServiceDisposing = false
 
     // Shared preferences
@@ -109,7 +116,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val blockedAppObserver = Observer<List<BlockedApp>?> {
         Timber.d("blockedAppObserver: Database changed; ignored=${!isRunning}")
         if(isRunning)
-            recreateRecorderRequested = true
+            recreateRecorderRequested.set(true)
     }
 
     override fun onCreate() {
@@ -151,7 +158,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         notificationManager.cancel(Notifications.ID_SERVICE_STARTUP)
 
         // No need to recreate in this stage
-        recreateRecorderRequested = false
+        recreateRecorderRequested.set(false)
 
         // Launch foreground service
         startForeground(
@@ -405,7 +412,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
-        recreateRecorderRequested = true
+        recreateRecorderRequested.set(true)
     }
 
     // Start recording thread
@@ -439,7 +446,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         // Create recorder and track
         var recorder: AudioRecord
-        val track: AudioTrack
+        var track: AudioTrack
         try {
             recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
             track = buildAudioTrack(encodingFormat, sampleRate, bufferSizeBytes)
@@ -465,14 +472,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 val floatOutBuffer = FloatArray(bufferSize)
                 val shortBuffer = ShortArray(bufferSize)
                 val shortOutBuffer = ShortArray(bufferSize)
+                var recreateTrackRequested = false
+                val loggedReadErrors = mutableSetOf<Int>()
+                val loggedWriteErrors = mutableSetOf<Int>()
                 while (!isProcessorDisposing) {
-                    if(recreateRecorderRequested) {
-                        recreateRecorderRequested = false
+                    if(recreateRecorderRequested.getAndSet(false)) {
                         Timber.d("Recreating recorder without stopping thread...")
 
                         // Suspend track, release recorder
-                        recorder.stop()
-                        track.stop()
+                        if (recorder.state == AudioRecord.STATE_INITIALIZED &&
+                            recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            recorder.stop()
+                        }
+                        if (track.state == AudioTrack.STATE_INITIALIZED &&
+                            track.playState != AudioTrack.PLAYSTATE_STOPPED) {
+                            track.stop()
+                        }
                         recorder.release()
 
 
@@ -485,6 +500,17 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         // Recreate recorder with new AudioPlaybackRecordingConfiguration
                         recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
                         Timber.d("Recorder recreated")
+                    }
+
+                    if (recreateTrackRequested) {
+                        Timber.d("Recreating audio track after playback endpoint failure...")
+                        if (track.state == AudioTrack.STATE_INITIALIZED) {
+                            track.stop()
+                        }
+                        track.release()
+                        track = buildAudioTrack(encodingFormat, sampleRate, bufferSizeBytes)
+                        recreateTrackRequested = false
+                        Timber.d("Audio track recreated")
                     }
 
                     // Suspend core while idle
@@ -517,14 +543,48 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                     // Choose encoding and process data
                     if(encoding == AudioEncoding.PcmShort) {
-                        recorder.read(shortBuffer, 0, shortBuffer.size, AudioRecord.READ_BLOCKING)
-                        engine.processInt16(shortBuffer, shortOutBuffer)
-                        track.write(shortOutBuffer, 0, shortOutBuffer.size, AudioTrack.WRITE_BLOCKING)
+                        val samplesRead = recorder.read(shortBuffer, 0, shortBuffer.size, AudioRecord.READ_BLOCKING)
+                        if (samplesRead < 0) {
+                            logAudioIoFailureOnce("read", samplesRead, loggedReadErrors)
+                            if (samplesRead == AudioRecord.ERROR_DEAD_OBJECT) {
+                                recreateRecorderRequested.set(true)
+                            }
+                            continue
+                        }
+
+                        val samplesToProcess = AudioBufferContracts.usableStereoSampleCount(samplesRead)
+                        if (samplesToProcess == 0) continue
+
+                        engine.processInt16(shortBuffer, shortOutBuffer, length = samplesToProcess)
+                        val writeResult = writeAudioBlock(track, shortOutBuffer, samplesToProcess)
+                        if (writeResult <= 0) {
+                            logAudioIoFailureOnce("write", writeResult, loggedWriteErrors)
+                            if (writeResult == AudioTrack.ERROR_DEAD_OBJECT) {
+                                recreateTrackRequested = true
+                            }
+                        }
                     }
                     else {
-                        recorder.read(floatBuffer, 0, floatBuffer.size, AudioRecord.READ_BLOCKING)
-                        engine.processFloat(floatBuffer, floatOutBuffer)
-                        track.write(floatOutBuffer, 0, floatOutBuffer.size, AudioTrack.WRITE_BLOCKING)
+                        val samplesRead = recorder.read(floatBuffer, 0, floatBuffer.size, AudioRecord.READ_BLOCKING)
+                        if (samplesRead < 0) {
+                            logAudioIoFailureOnce("read", samplesRead, loggedReadErrors)
+                            if (samplesRead == AudioRecord.ERROR_DEAD_OBJECT) {
+                                recreateRecorderRequested.set(true)
+                            }
+                            continue
+                        }
+
+                        val samplesToProcess = AudioBufferContracts.usableStereoSampleCount(samplesRead)
+                        if (samplesToProcess == 0) continue
+
+                        engine.processFloat(floatBuffer, floatOutBuffer, length = samplesToProcess)
+                        val writeResult = writeAudioBlock(track, floatOutBuffer, samplesToProcess)
+                        if (writeResult <= 0) {
+                            logAudioIoFailureOnce("write", writeResult, loggedWriteErrors)
+                            if (writeResult == AudioTrack.ERROR_DEAD_OBJECT) {
+                                recreateTrackRequested = true
+                            }
+                        }
                     }
                 }
             } catch (e: IOException) {
@@ -569,8 +629,34 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         stopRecording()
         isProcessorDisposing = false
-        recreateRecorderRequested = false
+        recreateRecorderRequested.set(false)
         startRecording()
+    }
+
+    private fun writeAudioBlock(track: AudioTrack, buffer: ShortArray, sampleCount: Int): Int {
+        var samplesWritten = 0
+        while (samplesWritten < sampleCount) {
+            val result = track.write(buffer, samplesWritten, sampleCount - samplesWritten, AudioTrack.WRITE_BLOCKING)
+            if (result <= 0) return result
+            samplesWritten += result
+        }
+        return samplesWritten
+    }
+
+    private fun writeAudioBlock(track: AudioTrack, buffer: FloatArray, sampleCount: Int): Int {
+        var samplesWritten = 0
+        while (samplesWritten < sampleCount) {
+            val result = track.write(buffer, samplesWritten, sampleCount - samplesWritten, AudioTrack.WRITE_BLOCKING)
+            if (result <= 0) return result
+            samplesWritten += result
+        }
+        return samplesWritten
+    }
+
+    private fun logAudioIoFailureOnce(operation: String, result: Int, loggedErrors: MutableSet<Int>) {
+        if (loggedErrors.add(result)) {
+            Timber.w("Audio $operation returned $result; discarding the current audio block")
+        }
     }
 
     private fun buildAudioTrack(encoding: Int, sampleRate: Int, bufferSizeBytes: Int): AudioTrack {
