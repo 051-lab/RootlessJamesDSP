@@ -75,6 +75,78 @@ class AudioOutputStageInstrumentedTest {
     }
 
     @Test
+    fun directRouteRatesPreserveStereoAndSanitizeInvalidSamples() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        JamesDspLocalEngine(context, reportSampleRate = false).use { engine ->
+            assertTrue(engine.reserveProcessingFrames(32))
+            assertTrue(engine.setOutputLimiterEnabled(false))
+
+            for (sampleRate in SUPPORTED_SAMPLE_RATES) {
+                engine.setDirectSamplingRate(sampleRate.toFloat())
+                val input = FloatArray(64) { index ->
+                    if (index % 2 == 0) (index + 1) / 128f else -(index + 1) / 192f
+                }.apply {
+                    this[2] = Float.NaN
+                    this[5] = Float.POSITIVE_INFINITY
+                    this[8] = Float.NEGATIVE_INFINITY
+                    this[11] = Float.MIN_VALUE
+                }
+                val output = FloatArray(input.size) { 7f }
+
+                engine.processFloat(input, output)
+
+                for (index in input.indices) {
+                    val expected = input[index].takeIf {
+                        it.isFinite() && abs(it) >= java.lang.Float.MIN_NORMAL
+                    } ?: 0f
+                    assertEquals(
+                        "sample $index at $sampleRate Hz",
+                        expected,
+                        output[index],
+                        0f,
+                    )
+                }
+                val untouched = FloatArray(4) { 3f }
+                engine.processFloat(FloatArray(4), untouched, 0, 0)
+                assertTrue(untouched.all { it == 3f })
+            }
+        }
+    }
+
+    @Test
+    fun preparedDarwinImpulseMatchesNativeStereoConvolverAtEveryRouteRate() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prepared = DarwinOversampling.prepareImpulse(floatArrayOf(0.25f, 0.5f, 0.25f))
+
+        for (sampleRate in SUPPORTED_SAMPLE_RATES) {
+            JamesDspLocalEngine(context, reportSampleRate = false).use { engine ->
+                engine.setDirectSamplingRate(sampleRate.toFloat())
+                assertTrue(engine.reserveProcessingFrames(128))
+                assertTrue(engine.setOutputLimiterEnabled(false))
+                assertTrue(engine.setConvolverCoefficients(prepared.samples, sampleRate))
+
+                val input = FloatArray(512 * 2).apply {
+                    this[0] = 1f
+                    this[1] = -1f
+                }
+                val actual = FloatArray(input.size)
+                val blockOutput = FloatArray(128 * 2)
+                for (frame in 0 until 512 step 128) {
+                    engine.processFloat(input, blockOutput, frame * 2, blockOutput.size)
+                    blockOutput.copyInto(actual, frame * 2)
+                }
+
+                for (tap in prepared.samples.indices) {
+                    assertEquals(prepared.samples[tap], actual[tap * 2], 0.0001f)
+                    assertEquals(-prepared.samples[tap], actual[tap * 2 + 1], 0.0001f)
+                }
+                for (index in prepared.samples.size * 2 until actual.size)
+                    assertEquals(0f, actual[index], 0.0001f)
+            }
+        }
+    }
+
+    @Test
     fun partialBlocksDoNotReconfigureConvolution() {
         val fixed = processConvolution(intArrayOf(128))
         val variable = processConvolution(intArrayOf(64, 96, 32, 128, 48, 80))
@@ -276,5 +348,6 @@ class AudioOutputStageInstrumentedTest {
         private const val TRUE_PEAK_THRESHOLD_DB = -1f
         private const val MIN_TRUE_PEAK_REDUCTION_DB = 0.5f
         private const val PEAK_TOLERANCE = 0.001f
+        private val SUPPORTED_SAMPLE_RATES = intArrayOf(44_100, 48_000, 88_200, 96_000)
     }
 }
