@@ -19,19 +19,30 @@ class JamesDspLocalEngine(
 
     override var sampleRate: Float
         set(value) {
-            val applied = withHandle(false) {
-                super.sampleRate = value
-                JamesDspWrapper.setSamplingRate(it, value, false)
-                true
-            }
-            if (applied && reportSampleRate)
-                context.sendLocalBroadcast(Intent(Constants.ACTION_SAMPLE_RATE_UPDATED))
+            applySampleRate(value, direct = false)
         }
         get() = super.sampleRate
     override var enabled: Boolean = true
 
     fun reserveProcessingFrames(frames: Int): Boolean =
         frames > 0 && withHandle(false) { JamesDspWrapper.setBlockSize(it, frames) }
+
+    fun setDirectSamplingRate(value: Float) {
+        applySampleRate(value, direct = true)
+    }
+
+    private fun applySampleRate(value: Float, direct: Boolean) {
+        val applied = withHandle(false) {
+            super.sampleRate = value
+            if (direct)
+                JamesDspWrapper.setDirectSamplingRate(it, value, true)
+            else
+                JamesDspWrapper.setSamplingRate(it, value, false)
+            true
+        }
+        if (applied && reportSampleRate)
+            context.sendLocalBroadcast(Intent(Constants.ACTION_SAMPLE_RATE_UPDATED))
+    }
 
     init {
         if(BenchmarkManager.hasBenchmarksCached())

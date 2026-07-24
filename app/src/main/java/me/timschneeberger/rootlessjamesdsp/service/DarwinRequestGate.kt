@@ -1,8 +1,11 @@
 package me.timschneeberger.rootlessjamesdsp.service
 
 internal class DarwinRequestGate<T>(initial: T? = null) {
-    private val lock = Any()
-    private var requested = initial
+    @PublishedApi
+    internal val lock = Any()
+
+    @PublishedApi
+    internal var requested = initial
 
     fun request(value: T) = synchronized(lock) {
         requested = value
@@ -23,7 +26,7 @@ internal class DarwinRequestGate<T>(initial: T? = null) {
         true
     }
 
-    fun runIfCurrent(value: T, action: () -> Unit): Boolean = synchronized(lock) {
+    inline fun runIfCurrent(value: T, action: () -> Unit): Boolean = synchronized(lock) {
         if (requested != value) return@synchronized false
         action()
         true

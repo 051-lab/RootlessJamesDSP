@@ -24,7 +24,6 @@ import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.content.getSystemService
-import androidx.core.math.MathUtils.clamp
 import androidx.lifecycle.Observer
 import androidx.lifecycle.asLiveData
 import kotlinx.coroutines.CoroutineScope
@@ -74,7 +73,10 @@ import org.koin.android.ext.android.inject
 import timber.log.Timber
 import java.io.IOException
 import java.io.File
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.log10
 import kotlin.math.min
 
@@ -100,9 +102,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     @Volatile private var darwinEngine: JamesDspLocalEngine? = null
     @Volatile private var activeDarwinConfig: DarwinConfig? = null
     private var activeDarwinHeadroomDb = 0f
+    private var activeDarwinFirLatencySamples = 0.0
     private val pendingDarwinUpdate = AtomicReference<DarwinUpdate?>(null)
     private val pendingBypass = AtomicReference<Boolean?>(null)
     private val darwinRequests = DarwinRequestGate<DarwinConfig>()
+    private val retiredDarwinEngines =
+        AtomicReferenceArray<JamesDspLocalEngine?>(DARWIN_RETIREMENT_CAPACITY)
+    private val deferredDarwinRetirement = AtomicReference<JamesDspLocalEngine?>(null)
+    private val darwinMaintenanceSignal = Semaphore(0)
+    private val darwinPreferenceSyncPending = AtomicBoolean(false)
+    private val darwinSyncNamespaces = arrayOf(
+        Constants.PREF_DARWIN,
+        Constants.PREF_CONVOLVER,
+        Constants.PREF_TUBE,
+        Constants.PREF_OUTPUT,
+    )
+    @Volatile private var darwinMaintenanceStopping = false
+    private var darwinMaintenanceThread: Thread? = null
     @Volatile private var processingSampleRate = 48000
     @Volatile private var processingBufferFrames = 4096
     private var processingBypassed = false
@@ -159,6 +175,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         engine = JamesDspLocalEngine(this, processorMessageHandler).apply {
             externalDarwinConvolver = true
         }
+        startDarwinMaintenance()
 
         // Setup general-purpose broadcast receiver
         val filter = IntentFilter()
@@ -254,6 +271,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // Stop recording and release engine
         stopRecording()
         pendingDarwinUpdate.getAndSet(null)?.engine?.close()
+        stopDarwinMaintenance()
         applicationScope.cancel()
         engine.close()
 
@@ -495,12 +513,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             AudioEncoding.PcmShort -> AudioFormat.ENCODING_PCM_16BIT
             else -> AudioFormat.ENCODING_PCM_FLOAT
         }
-        val sampleRate = clamp(determineSamplingRate(), 44100, 48000)
+        val sampleRate = determineSamplingRate().coerceIn(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
         processingSampleRate = sampleRate
         processingBufferFrames = bufferFrames
         if(engine.sampleRate.toInt() != sampleRate) {
             Timber.d("Sampling rate changed to ${sampleRate}Hz")
-            engine.sampleRate = sampleRate.toFloat()
+            engine.setDirectSamplingRate(sampleRate.toFloat())
         }
         if (!engine.reserveProcessingFrames(bufferFrames)) {
             Timber.e("Unable to reserve $bufferFrames DSP frames")
@@ -516,7 +534,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             val fallback = darwinConfig.copy(enabled = false)
             if (darwinRequests.restoreIfCurrent(darwinConfig, fallback))
                 reportDarwinError(darwinConfig)
-            DarwinUpdate(fallback, null, 0f)
+            DarwinUpdate(fallback, null, 0f, 0.0, readOutputConfig())
         }
         commitDarwinUpdate(darwinUpdate)
 
@@ -550,6 +568,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             darwinEngine?.close()
             darwinEngine = null
             activeDarwinHeadroomDb = 0f
+            activeDarwinFirLatencySamples = 0.0
             engine.externalDarwinProcessing = false
             engine.externalDarwinHarmonics = false
             applyOutputStages(readOutputConfig())
@@ -660,7 +679,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         continue
 
                     val fadingIn = fadeInNextBuffer
-                    val darwinUpdate = if (!fadingIn) pendingDarwinUpdate.getAndSet(null) else null
+                    val darwinUpdate = if (
+                        !fadingIn && deferredDarwinRetirement.get() == null
+                    ) pendingDarwinUpdate.getAndSet(null) else null
                     val bypassUpdate = if (!fadingIn)
                         pendingBypass.getAndSet(null)?.takeIf { it != processingBypassed }
                     else null
@@ -705,12 +726,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     val bufferDurationNanos = sampleCount / 2 * 1_000_000_000.0 / sampleRate
                     processingLoad = updateProcessingLoad(processingLoad, processingElapsedNanos, bufferDurationNanos)
                     if (isProcessorDisposing) {
-                        darwinUpdate?.engine?.close()
+                        val abandonedEngine = darwinUpdate?.engine
+                        if (abandonedEngine != null)
+                            retireDarwinEngine(abandonedEngine)
                         break
                     }
 
                     if (fadingOut) {
-                        darwinUpdate?.let(::commitDarwinUpdate)
+                        if (darwinUpdate != null)
+                            commitDarwinUpdate(darwinUpdate)
                         bypassUpdate?.let { processingBypassed = it }
                         fadeInNextBuffer = true
                     } else if (fadingIn) {
@@ -925,8 +949,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
             var replaced: DarwinUpdate? = null
             var published = false
+            if (isServiceDisposing || config != readDarwinConfig()) {
+                update.engine?.close()
+                return@launch
+            }
             darwinRequests.runIfCurrent(config) {
-                if (!isServiceDisposing && config == readDarwinConfig()) {
+                if (!isServiceDisposing) {
                     replaced = pendingDarwinUpdate.getAndSet(update)
                     published = true
                 }
@@ -940,21 +968,24 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     }
 
     private fun buildDarwinUpdate(config: DarwinConfig, sampleRate: Int, bufferFrames: Int): DarwinUpdate {
-        if (!config.enabled) return DarwinUpdate(config, null, 0f)
+        val outputConfig = readOutputConfig()
+        if (!config.enabled) return DarwinUpdate(config, null, 0f, 0.0, outputConfig)
 
         val impulse = DarwinFilterPackage.read(
             File(me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference.createFullPathCompat(this, config.path)),
             config.filter
         )
+        val prepared = DarwinOversampling.prepareImpulse(impulse.samples, config.legacyDirect)
         val harmonicAmount = DarwinOversampling.harmonicAmount(config.harmonic)
+        // Package DC normalization, final-FIR headroom, nonlinear headroom, and
+        // user output gain intentionally remain independent.
         val gain = if (config.autoHeadroom) {
-            DarwinOversampling.headroomScale(impulse.samples) *
+            DarwinOversampling.headroomScale(prepared.samples) *
                 DarwinOversampling.harmonicHeadroomScale(harmonicAmount)
         } else 1f
-        val outputConfig = readOutputConfig()
         val replacement = JamesDspLocalEngine(this, reportSampleRate = false)
         try {
-            replacement.sampleRate = sampleRate.toFloat()
+            replacement.setDirectSamplingRate(sampleRate.toFloat())
             check(replacement.reserveProcessingFrames(bufferFrames))
             check(replacement.setOutputControl(
                 outputConfig.threshold,
@@ -965,14 +996,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             check(replacement.setVacuumTube(config.harmonic > 0f, 0f))
             check(replacement.setVacuumTubeHarmonicGain(harmonicAmount))
             check(replacement.setConvolverCoefficients(
-                DarwinOversampling.applyGain(impulse.samples, gain),
-                impulse.crc
+                DarwinOversampling.applyGain(prepared.samples, gain),
+                DarwinOversampling.preparedCrc(impulse.crc, config.legacyDirect)
             ))
         } catch (ex: Exception) {
             replacement.close()
             throw ex
         }
-        return DarwinUpdate(config, replacement, if (gain < 1f) -20f * log10(gain) else 0f)
+        return DarwinUpdate(
+            config,
+            replacement,
+            if (gain < 1f) -20f * log10(gain) else 0f,
+            prepared.dcGroupDelaySamples,
+            outputConfig,
+        )
     }
 
     private fun commitDarwinUpdate(update: DarwinUpdate) {
@@ -988,25 +1025,97 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             darwinEngine = update.engine
             activeDarwinConfig = update.config
             activeDarwinHeadroomDb = update.headroomDb
+            activeDarwinFirLatencySamples = update.firLatencySamples
             engine.externalDarwinProcessing = update.engine != null
             engine.externalDarwinHarmonics = update.engine != null && update.config.harmonic > 0f
         }
         if (!committed) {
-            update.engine?.let { stale ->
-                applicationScope.launch(Dispatchers.IO) { stale.close() }
-            }
+            val staleEngine = update.engine
+            if (staleEngine != null)
+                retireDarwinEngine(staleEngine)
             return
         }
-        applyOutputStages(readOutputConfig())
-        engine.syncWithPreferences(arrayOf(
-            Constants.PREF_DARWIN,
-            Constants.PREF_CONVOLVER,
-            Constants.PREF_TUBE,
-            Constants.PREF_OUTPUT,
-        ))
-        previous?.let { retired ->
-            applicationScope.launch(Dispatchers.IO) { retired.close() }
+        applyOutputStages(update.outputConfig)
+        requestDarwinPreferenceSync()
+        if (previous != null)
+            retireDarwinEngine(previous!!)
+    }
+
+    /**
+     * Filter retirement and the preference resync run on one persistent worker.
+     * The audio callback only performs bounded atomic stores into storage allocated
+     * at service creation; ordinary filter switches therefore create no jobs,
+     * arrays, queue nodes, or engine-destruction work on the real-time thread.
+     */
+    private fun startDarwinMaintenance() {
+        check(darwinMaintenanceThread == null)
+        darwinMaintenanceStopping = false
+        darwinMaintenanceThread = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            while (true) {
+                try {
+                    darwinMaintenanceSignal.acquire()
+                } catch (_: InterruptedException) {
+                    if (!darwinMaintenanceStopping)
+                        continue
+                }
+
+                drainRetiredDarwinEngines()
+                if (!darwinMaintenanceStopping &&
+                    darwinPreferenceSyncPending.getAndSet(false)
+                ) {
+                    engine.syncWithPreferences(darwinSyncNamespaces)
+                }
+                if (darwinMaintenanceStopping) {
+                    drainRetiredDarwinEngines()
+                    return@Thread
+                }
+            }
+        }, "Darwin maintenance").also(Thread::start)
+    }
+
+    private fun requestDarwinPreferenceSync() {
+        darwinPreferenceSyncPending.set(true)
+        darwinMaintenanceSignal.release()
+    }
+
+    private fun retireDarwinEngine(retired: JamesDspLocalEngine) {
+        for (index in 0 until retiredDarwinEngines.length()) {
+            if (retiredDarwinEngines.compareAndSet(index, null, retired)) {
+                darwinMaintenanceSignal.release()
+                return
+            }
         }
+
+        // The audio loop will not accept another update until this fixed
+        // overflow slot is clear. Engine destruction therefore stays off the
+        // real-time thread even during an artificial rapid-switch storm.
+        check(deferredDarwinRetirement.compareAndSet(null, retired))
+        darwinMaintenanceSignal.release()
+    }
+
+    private fun drainRetiredDarwinEngines() {
+        for (index in 0 until retiredDarwinEngines.length())
+            retiredDarwinEngines.getAndSet(index, null)?.close()
+        deferredDarwinRetirement.getAndSet(null)?.close()
+    }
+
+    private fun stopDarwinMaintenance() {
+        val worker = darwinMaintenanceThread ?: return
+        darwinMaintenanceStopping = true
+        darwinMaintenanceSignal.release()
+        var interrupted = false
+        while (worker.isAlive) {
+            try {
+                worker.join()
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+        darwinMaintenanceThread = null
+        drainRetiredDarwinEngines()
+        if (interrupted)
+            Thread.currentThread().interrupt()
     }
 
     private fun reportDarwinError(config: DarwinConfig) {
@@ -1031,6 +1140,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             putExtra(Constants.EXTRA_UNDERRUN_COUNT, track.underrunCount)
             putExtra(Constants.EXTRA_LIMITER_REDUCTION, limiterReduction)
             putExtra(Constants.EXTRA_DARWIN_HEADROOM, activeDarwinHeadroomDb)
+            putExtra(
+                Constants.EXTRA_DARWIN_FIR_LATENCY_MS,
+                (activeDarwinFirLatencySamples * 1000.0 / sampleRate).toFloat(),
+            )
             putExtra(Constants.EXTRA_PROCESSING_BYPASSED, processingBypassed)
         })
     }
@@ -1046,7 +1159,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 0f,
                 0f..100f,
             ),
-            prefs.getBoolean(getString(R.string.key_darwin_auto_headroom), true)
+            prefs.getBoolean(getString(R.string.key_darwin_auto_headroom), true),
+            prefs.getBoolean(getString(R.string.key_darwin_legacy_direct), false),
         )
     }
 
@@ -1092,12 +1206,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         val filter: String,
         val harmonic: Float,
         val autoHeadroom: Boolean,
+        val legacyDirect: Boolean,
     )
 
     private data class DarwinUpdate(
         val config: DarwinConfig,
         val engine: JamesDspLocalEngine?,
         val headroomDb: Float,
+        val firLatencySamples: Double,
+        val outputConfig: OutputConfig,
     )
 
     private data class OutputConfig(
@@ -1117,6 +1234,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         const val STATUS_UPDATE_INTERVAL_MS = 1000L
         const val MIN_BUFFER_SAMPLES = 128
         const val MAX_BUFFER_SAMPLES = 16384
+        const val MIN_SAMPLE_RATE = 44100
+        const val MAX_SAMPLE_RATE = 96000
+        private const val DARWIN_RETIREMENT_CAPACITY = 256
 
         const val ACTION_START = BuildConfig.APPLICATION_ID + ".rootless.service.START"
         const val ACTION_STOP = BuildConfig.APPLICATION_ID + ".rootless.service.STOP"

@@ -152,6 +152,7 @@ abstract class JamesDspBaseEngine(
             val darwinFile = cache.get(R.string.key_darwin_file, "")
             val darwinFilter = cache.get(R.string.key_darwin_filter, "")
             val darwinAutoHeadroom = cache.get(R.string.key_darwin_auto_headroom, true)
+            val darwinLegacyDirect = cache.get(R.string.key_darwin_legacy_direct, false)
 
             val targets = cache.changedNamespaces.toTypedArray() + (forceUpdateNamespaces ?: arrayOf())
             val committedNamespaces = mutableSetOf<String>()
@@ -183,7 +184,12 @@ abstract class JamesDspBaseEngine(
                     Constants.PREF_DDC -> setVdc(ddcEnabled, ddcFile)
                     Constants.PREF_LIVEPROG -> setLiveprog(liveProgEnabled, liveprogFile)
                     SHARED_CONVOLVER -> if (darwinEnabled && !externalDarwinConvolver)
-                        setDarwinFilter(darwinFile, darwinFilter, darwinAutoHeadroom)
+                        setDarwinFilter(
+                            darwinFile,
+                            darwinFilter,
+                            darwinAutoHeadroom,
+                            darwinLegacyDirect,
+                        )
                     else if (darwinEnabled)
                         setConvolverInternal(false, FloatArray(0), 0, 0, 0)
                     else
@@ -303,7 +309,12 @@ abstract class JamesDspBaseEngine(
         return setConvolverInternal(true, imp, info[0], info[1], info[2])
     }
 
-    fun setDarwinFilter(packagePath: String, selectedFilter: String, autoHeadroom: Boolean): Boolean {
+    fun setDarwinFilter(
+        packagePath: String,
+        selectedFilter: String,
+        autoHeadroom: Boolean,
+        legacyDirect: Boolean = false,
+    ): Boolean {
         val file = File(FileLibraryPreference.createFullPathCompat(context, packagePath))
         if (!file.isFile) {
             setConvolverInternal(false, FloatArray(0), 0, 0, 0)
@@ -313,13 +324,18 @@ abstract class JamesDspBaseEngine(
 
         return try {
             val impulse = DarwinFilterPackage.read(file, selectedFilter)
-            val gain = if (autoHeadroom) DarwinOversampling.headroomScale(impulse.samples) else 1f
+            val prepared = DarwinOversampling.prepareImpulse(impulse.samples, legacyDirect)
+            // Package DC normalization, FIR headroom, and user output gain are
+            // deliberately separate operations.
+            val gain = if (autoHeadroom)
+                DarwinOversampling.headroomScale(prepared.samples)
+            else 1f
             setConvolverInternal(
                 true,
-                DarwinOversampling.applyGain(impulse.samples, gain),
+                DarwinOversampling.applyGain(prepared.samples, gain),
                 1,
-                impulse.samples.size,
-                impulse.crc
+                prepared.samples.size,
+                DarwinOversampling.preparedCrc(impulse.crc, legacyDirect)
             )
         } catch (ex: Exception) {
             Timber.e(ex, "Failed to read Darwin filter package")

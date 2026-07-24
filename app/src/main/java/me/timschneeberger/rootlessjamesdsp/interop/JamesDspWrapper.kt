@@ -25,6 +25,7 @@ object JamesDspWrapper {
 
     // Engine config
     external fun setSamplingRate(self: JamesDspHandle, sampleRate: Float, forceRefresh: Boolean)
+    external fun setDirectSamplingRate(self: JamesDspHandle, sampleRate: Float, forceRefresh: Boolean)
     external fun setBlockSize(self: JamesDspHandle, frames: Int): Boolean
 
     // Effect config

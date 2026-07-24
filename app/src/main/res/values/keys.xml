@@ -128,6 +128,7 @@
     <string name="key_darwin_filter" translatable="false">darwin_filter</string>
     <string name="key_darwin_harmonic" translatable="false">darwin_harmonic</string>
     <string name="key_darwin_auto_headroom" translatable="false">darwin_auto_headroom</string>
+    <string name="key_darwin_legacy_direct" translatable="false">darwin_legacy_direct</string>
 
     <string name="key_tube_enable" translatable="false">tube_enable</string>
     <string name="key_tube_drive" translatable="false">tube_drive</string>
