@@ -188,7 +188,8 @@ class JamesDspLocalEngine(
         impulseResponse: FloatArray,
         irChannels: Int,
         irFrames: Int,
-        irCrc: Int
+        irCrc: Int,
+        irSampleRate: Int,
     ): Boolean {
         return withHandle(false) {
             JamesDspWrapper.setConvolver(it, enable, impulseResponse, irChannels, irFrames)

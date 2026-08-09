@@ -18,6 +18,7 @@ import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBandList
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.BiquadUtils
+import me.timschneeberger.rootlessjamesdsp.utils.ConvolverSampleRateFiles
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import timber.log.Timber
@@ -144,6 +145,7 @@ abstract class JamesDspBaseEngine(
             cache.select(Constants.PREF_CONVOLVER)
             val convolverEnabled = cache.get(R.string.key_convolver_enable, false)
             val convolverFile = cache.get(R.string.key_convolver_file, "")
+            val convolverSampleRateFiles = cache.get(R.string.key_convolver_sample_rate_files, "")
             val convolverAdvImp = cache.get(R.string.key_convolver_adv_imp, Constants.DEFAULT_CONVOLVER_ADVIMP)
             val convolverMode = parseClampedInt(cache.get(R.string.key_convolver_mode, "0"), 0, 0..2)
 
@@ -191,9 +193,18 @@ abstract class JamesDspBaseEngine(
                             darwinLegacyDirect,
                         )
                     else if (darwinEnabled)
-                        setConvolverInternal(false, FloatArray(0), 0, 0, 0)
-                    else
-                        setConvolver(convolverEnabled, convolverFile, convolverMode, convolverAdvImp)
+                        setConvolverInternal(false, FloatArray(0), 0, 0, 0, sampleRate.toInt())
+                    else {
+                        val mappedFile = ConvolverSampleRateFiles.resolve(
+                            convolverSampleRateFiles,
+                            sampleRate.toInt(),
+                            convolverFile,
+                        )
+                        val selectedFile = mappedFile.takeIf {
+                            File(FileLibraryPreference.createFullPathCompat(context, it)).isFile
+                        } ?: convolverFile
+                        setConvolver(convolverEnabled, selectedFile, convolverMode, convolverAdvImp)
+                    }
                     else -> true
                 }
 
@@ -248,10 +259,11 @@ abstract class JamesDspBaseEngine(
     fun setConvolver(enable: Boolean, impulseResponsePath: String, optimizationMode: Int, waveEditStr: String): Boolean
     {
         val path = FileLibraryPreference.createFullPathCompat(context, impulseResponsePath)
+        val targetSampleRate = sampleRate.toInt()
 
         // Handle disabled state before everything else
         if(!enable || !File(path).exists() || File(path).isDirectory) {
-            setConvolverInternal(false, FloatArray(0), 0, 0, 0)
+            setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             return true
         }
 
@@ -279,7 +291,7 @@ abstract class JamesDspBaseEngine(
         val info = IntArray(4)
         val imp = JdspImpResToolbox.ReadImpulseResponseToFloat(
             path,
-            sampleRate.toInt(),
+            targetSampleRate,
             info,
             optimizationMode,
             advSetting
@@ -287,7 +299,7 @@ abstract class JamesDspBaseEngine(
 
         if(imp == null) {
             Timber.e("setConvolver: Failed to read IR")
-            setConvolverInternal(false, FloatArray(0), 0, 0, 0)
+            setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.Corrupted)
             return false
         }
@@ -295,7 +307,7 @@ abstract class JamesDspBaseEngine(
         // check frame count
         if(info[1] == 0) {
             Timber.e("setConvolver: IR has no frames")
-            setConvolverInternal(false, FloatArray(0), 0, 0, 0)
+            setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.NoFrames)
             return false
         }
@@ -306,7 +318,7 @@ abstract class JamesDspBaseEngine(
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.AdvParamsInvalid)
         }
 
-        return setConvolverInternal(true, imp, info[0], info[1], info[2])
+        return setConvolverInternal(true, imp, info[0], info[1], info[2], targetSampleRate)
     }
 
     fun setDarwinFilter(
@@ -316,8 +328,9 @@ abstract class JamesDspBaseEngine(
         legacyDirect: Boolean = false,
     ): Boolean {
         val file = File(FileLibraryPreference.createFullPathCompat(context, packagePath))
+        val targetSampleRate = sampleRate.toInt()
         if (!file.isFile) {
-            setConvolverInternal(false, FloatArray(0), 0, 0, 0)
+            setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.DarwinMissing)
             return false
         }
@@ -335,7 +348,8 @@ abstract class JamesDspBaseEngine(
                 DarwinOversampling.applyGain(prepared.samples, gain),
                 1,
                 prepared.samples.size,
-                DarwinOversampling.preparedCrc(impulse.crc, legacyDirect)
+                DarwinOversampling.preparedCrc(impulse.crc, legacyDirect),
+                targetSampleRate,
             )
         } catch (ex: Exception) {
             Timber.e(ex, "Failed to read Darwin filter package")
@@ -345,10 +359,10 @@ abstract class JamesDspBaseEngine(
     }
 
     fun setConvolverCoefficients(samples: FloatArray, crc: Int): Boolean =
-        setConvolverInternal(true, samples, 1, samples.size, crc)
+        setConvolverInternal(true, samples, 1, samples.size, crc, sampleRate.toInt())
 
     fun disableConvolver(): Boolean =
-        setConvolverInternal(false, FloatArray(0), 0, 0, 0)
+        setConvolverInternal(false, FloatArray(0), 0, 0, 0, sampleRate.toInt())
 
     fun setGraphicEq(enable: Boolean, bands: String): Boolean
     {
@@ -493,7 +507,14 @@ abstract class JamesDspBaseEngine(
     protected abstract fun setMultiEqualizerInternal(enable: Boolean, filterType: Int, interpolationMode: Int, bands: DoubleArray): Boolean
     protected abstract fun setCompanderInternal(enable: Boolean, timeConstant: Float, granularity: Int, tfTransforms: Int, bands: DoubleArray): Boolean
     protected abstract fun setVdcInternal(enable: Boolean, vdc: String): Boolean
-    protected abstract fun setConvolverInternal(enable: Boolean, impulseResponse: FloatArray, irChannels: Int, irFrames: Int, irCrc: Int): Boolean
+    protected abstract fun setConvolverInternal(
+        enable: Boolean,
+        impulseResponse: FloatArray,
+        irChannels: Int,
+        irFrames: Int,
+        irCrc: Int,
+        irSampleRate: Int,
+    ): Boolean
     protected abstract fun setGraphicEqInternal(enable: Boolean, bands: String): Boolean
     protected abstract fun setLiveprogInternal(enable: Boolean, name: String, script: String): Boolean
 
