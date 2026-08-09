@@ -35,7 +35,7 @@ class JamesDspLocalEngine(
         val applied = withHandle(false) {
             super.sampleRate = value
             if (direct)
-                JamesDspWrapper.setDirectSamplingRate(it, value, true)
+                JamesDspWrapper.setDirectSamplingRate(it, value, false)
             else
                 JamesDspWrapper.setSamplingRate(it, value, false)
             true

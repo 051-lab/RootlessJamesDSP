@@ -24,6 +24,22 @@ import kotlin.math.sin
 @RunWith(AndroidJUnit4::class)
 class AudioOutputStageInstrumentedTest {
     @Test
+    fun selectingTheInitializedDirectRouteRateDoesNotBlockStartup() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        JamesDspLocalEngine(context, reportSampleRate = false).use { engine ->
+            val started = System.nanoTime()
+
+            engine.setDirectSamplingRate(SAMPLE_RATE.toFloat())
+
+            val elapsedMillis = (System.nanoTime() - started) / 1_000_000
+            assertTrue(
+                "selecting the initialized 48 kHz route took ${elapsedMillis}ms",
+                elapsedMillis < MAX_STARTUP_SAMPLE_RATE_MILLIS,
+            )
+        }
+    }
+
+    @Test
     fun harmonicControlAddsHarmonicsWithoutDcOffset() {
         val clean = measureHarmonics(0f)
         val enhanced = measureHarmonics(1f)
@@ -339,6 +355,7 @@ class AudioOutputStageInstrumentedTest {
     private data class HarmonicMeasurement(val mean: Double, val thd: Double)
 
     companion object {
+        private const val MAX_STARTUP_SAMPLE_RATE_MILLIS = 2_000
         private const val TAG = "AudioOutputStageTest"
         private const val SAMPLE_RATE = 48_000
         private const val BLOCK_FRAMES = 1_024
