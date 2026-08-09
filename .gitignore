@@ -22,3 +22,8 @@ local.properties
 /Darwin_v2*.zip
 /app/src/debug/assets/Darwin/*.zip
 /fdroid/
+
+# Phase generator local output (never commit derived artifacts)
+/tools/darwin_airwindows_pack/out/
+/tools/darwin_airwindows_pack/.pytest_cache/
+/tools/darwin_airwindows_pack/**/__pycache__/
