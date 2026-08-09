@@ -32,6 +32,7 @@ class JamesDspRemoteEngine(
 ) : JamesDspBaseEngine(context, callbacks) {
 
     private val effectLock = Any()
+    private var convolverSampleRate = 0
 
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -264,11 +265,12 @@ class JamesDspRemoteEngine(
         impulseResponse: FloatArray,
         irChannels: Int,
         irFrames: Int,
-        irCrc: Int
+        irCrc: Int,
+        irSampleRate: Int,
     ): Boolean {
         return withEffect(false) { current ->
             val prevCrc = current.getParameterInt(30003) ?: -1
-
+            convolverSampleRate = irSampleRate
             Timber.i("Convolver hash before: $prevCrc, current: $irCrc")
             if (prevCrc != irCrc && enable) {
                 if (current.setParameterImpulseResponseBuffer(
@@ -283,6 +285,16 @@ class JamesDspRemoteEngine(
             }
 
             current.setParameter(1205, enable.toShort()) == AudioEffect.SUCCESS
+        }
+    }
+
+    fun reloadConvolverIfSampleRateChanged() {
+        val currentSampleRate = sampleRate.toInt()
+        if (currentSampleRate > 0 && currentSampleRate != convolverSampleRate) {
+            Timber.i(
+                "Convolver sample rate changed from ${convolverSampleRate}Hz to ${currentSampleRate}Hz"
+            )
+            syncWithPreferences(arrayOf(Constants.PREF_CONVOLVER))
         }
     }
 

@@ -310,6 +310,25 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setSamplingRate
         LOGE("JamesDspWrapper::setSamplingRate: invalid sample rate %f", sample_rate)
         return;
     }
+    JamesDSPSetDirectSampleRate(dsp, 0);
+    JamesDSPSetSampleRate(dsp, sample_rate, force_refresh);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setDirectSamplingRate(JNIEnv *env,
+                                                                                       jobject obj,
+                                                                                       jlong self,
+                                                                                       jfloat sample_rate,
+                                                                                       jboolean force_refresh)
+{
+    DECLARE_DSP_V
+    if(!std::isfinite(sample_rate) || sample_rate <= 0.0f)
+    {
+        LOGE("JamesDspWrapper::setDirectSamplingRate: invalid sample rate %f", sample_rate)
+        return;
+    }
+    JamesDSPSetDirectSampleRate(dsp, 1);
     JamesDSPSetSampleRate(dsp, sample_rate, force_refresh);
 }
 

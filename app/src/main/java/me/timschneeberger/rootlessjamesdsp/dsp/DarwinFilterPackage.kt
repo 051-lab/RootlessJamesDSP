@@ -17,6 +17,8 @@ object DarwinFilterPackage {
     fun list(file: File): List<Filter> = ZipFile(file).use(::list)
 
     private fun list(zip: ZipFile): List<Filter> {
+        val entryNames = zip.entries().asSequence().map { it.name }.toList()
+        require(entryNames.size == entryNames.toSet().size)
         val manifest = zip.getEntry("filter.json")
             ?: throw IllegalArgumentException("Missing filter.json")
         require(!manifest.isDirectory && manifest.size in 1..MAX_MANIFEST_BYTES)
@@ -35,7 +37,9 @@ object DarwinFilterPackage {
             val entry = zip.getEntry(fileName) ?: throw IllegalArgumentException("Missing $fileName")
             require(!entry.isDirectory && entry.size == FILTER_BYTES.toLong())
             Filter(title, fileName)
-        }?.also { require(it.isNotEmpty()) } ?: throw IllegalArgumentException("Missing filter list")
+        }?.also {
+            require(it.isNotEmpty() && it.map(Filter::fileName).distinct().size == it.size)
+        } ?: throw IllegalArgumentException("Missing filter list")
     }
 
     fun read(file: File, selectedFile: String): Impulse = ZipFile(file).use { zip ->

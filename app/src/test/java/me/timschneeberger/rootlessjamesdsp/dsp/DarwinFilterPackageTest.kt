@@ -94,6 +94,52 @@ class DarwinFilterPackageTest {
         }
     }
 
+    @Test
+    fun rejectsDuplicateManifestFiltersAndMalformedJson() {
+        assertThrows(IllegalArgumentException::class.java) {
+            DarwinFilterPackage.list(rawPackage(
+                """{"list":[
+                    {"title":"One","path":"filter.flt"},
+                    {"title":"Two","path":"filter.flt"}
+                ]}""".trimIndent(),
+                mapOf("filter.flt" to coefficientBytes()),
+            ))
+        }
+        assertThrows(Exception::class.java) {
+            DarwinFilterPackage.list(rawPackage("{not-json", mapOf()))
+        }
+    }
+
+    @Test
+    fun rejectsDuplicateZipEntryNames() {
+        val file = rawPackage(
+            """{"list":[{"title":"Filter","path":"one.flt"}]}""",
+            linkedMapOf(
+                "one.flt" to coefficientBytes(),
+                "two.flt" to coefficientBytes(2),
+            ),
+        )
+        replaceAscii(file, "two.flt", "one.flt")
+
+        assertThrows(IllegalArgumentException::class.java) {
+            DarwinFilterPackage.list(file)
+        }
+    }
+
+    @Test
+    fun ignoresUnexpectedEntriesWithoutExtractingOrExposingThem() {
+        val file = rawPackage(
+            """{"list":[{"title":"Filter","path":"filter.flt"}]}""",
+            mapOf(
+                "filter.flt" to coefficientBytes(),
+                "hidden.flt" to coefficientBytes(2),
+                "../not-extracted" to byteArrayOf(1, 2, 3),
+            ),
+        )
+
+        assertEquals(listOf("filter.flt"), DarwinFilterPackage.list(file).map { it.fileName })
+    }
+
     private fun packageFile(
         path: String?,
         coefficients: ByteArray? = null,
@@ -135,4 +181,35 @@ class DarwinFilterPackageTest {
         ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN).apply {
             repeat(256) { putInt(value(it)) }
         }.array()
+
+    private fun rawPackage(manifest: String, entries: Map<String, ByteArray>): File {
+        val file = kotlin.io.path.createTempFile(suffix = ".zip").toFile().apply { deleteOnExit() }
+        ZipOutputStream(file.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("filter.json"))
+            zip.write(manifest.toByteArray())
+            zip.closeEntry()
+            entries.forEach { (name, contents) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(contents)
+                zip.closeEntry()
+            }
+        }
+        return file
+    }
+
+    private fun replaceAscii(file: File, original: String, replacement: String) {
+        require(original.length == replacement.length)
+        val bytes = file.readBytes()
+        val needle = original.toByteArray(Charsets.US_ASCII)
+        val value = replacement.toByteArray(Charsets.US_ASCII)
+        var replacements = 0
+        for (start in 0..bytes.size - needle.size) {
+            if (needle.indices.all { bytes[start + it] == needle[it] }) {
+                value.copyInto(bytes, start)
+                replacements++
+            }
+        }
+        require(replacements == 2) // local header and central-directory record
+        file.writeBytes(bytes)
+    }
 }

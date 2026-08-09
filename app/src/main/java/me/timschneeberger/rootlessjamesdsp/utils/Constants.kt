@@ -56,6 +56,7 @@ object Constants {
     const val EXTRA_UNDERRUN_COUNT = BuildConfig.APPLICATION_ID + ".extra.service.UNDERRUN_COUNT"
     const val EXTRA_LIMITER_REDUCTION = BuildConfig.APPLICATION_ID + ".extra.service.LIMITER_REDUCTION"
     const val EXTRA_DARWIN_HEADROOM = BuildConfig.APPLICATION_ID + ".extra.service.DARWIN_HEADROOM"
+    const val EXTRA_DARWIN_FIR_LATENCY_MS = BuildConfig.APPLICATION_ID + ".extra.service.DARWIN_FIR_LATENCY_MS"
     const val EXTRA_PROCESSING_BYPASSED = BuildConfig.APPLICATION_ID + ".extra.service.PROCESSING_BYPASSED"
     const val EXTRA_LIVEPROG_PARAMETER_NAME = BuildConfig.APPLICATION_ID + ".extra.service.LIVEPROG_PARAMETER_NAME"
     const val EXTRA_LIVEPROG_PARAMETER_VALUE = BuildConfig.APPLICATION_ID + ".extra.service.LIVEPROG_PARAMETER_VALUE"

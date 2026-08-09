@@ -1,7 +1,10 @@
 package me.timschneeberger.rootlessjamesdsp.dsp
 
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.pow
@@ -10,6 +13,64 @@ import kotlin.math.sin
 
 object DarwinOversampling {
     const val HEADROOM_DB = 1f
+
+    data class PreparedImpulse(
+        val samples: FloatArray,
+        val addedDelaySamples: Double,
+        val dcGroupDelaySamples: Double,
+    )
+
+    /**
+     * Compresses the source impulse's time axis so the base-rate response follows
+     * H_target(exp(jw)) = H_source(exp(jw/2)). This runs only while preparing a
+     * replacement engine, never in the audio callback.
+     */
+    fun prepareImpulse(samples: FloatArray, legacyDirect: Boolean = false): PreparedImpulse {
+        require(samples.isNotEmpty() && samples.all(Float::isFinite))
+        if (legacyDirect)
+            return PreparedImpulse(samples, 0.0, dcGroupDelay(samples))
+        if (isIdentity(samples))
+            return PreparedImpulse(floatArrayOf(1f), 0.0, 0.0)
+
+        var endpointReal = 0.0
+        var endpointImaginary = 0.0
+        for (tap in samples.indices) {
+            val angle = PI * tap / 2.0
+            endpointReal += samples[tap] * cos(angle)
+            endpointImaginary -= samples[tap] * sin(angle)
+        }
+        val endpointMagnitude = hypot(endpointReal, endpointImaginary)
+        var fractionalDelay = if (endpointMagnitude < MIN_ENDPOINT_MAGNITUDE) 0.0 else
+            atan2(endpointImaginary, endpointReal) / PI
+        fractionalDelay -= floor(fractionalDelay + 0.5)
+        if (fractionalDelay <= -0.5 + DELAY_EPSILON)
+            fractionalDelay = 0.5
+        val addedDelay = REMAP_BASE_DELAY + fractionalDelay
+
+        val remapped = DoubleArray(REMAP_TAPS)
+        for (output in remapped.indices) {
+            var sum = 0.0
+            var compensation = 0.0
+            for (tap in samples.indices) {
+                val distance = output - addedDelay - tap / 2.0
+                val value = samples[tap] * sinc(distance)
+                val corrected = value - compensation
+                val next = sum + corrected
+                compensation = (next - sum) - corrected
+                sum = next
+            }
+            remapped[output] = sum
+        }
+
+        val dc = compensatedSum(remapped)
+        require(dc.isFinite() && abs(dc) >= MIN_REMAP_DC)
+        val prepared = FloatArray(remapped.size) { (remapped[it] / dc).toFloat() }
+        require(prepared.all(Float::isFinite))
+        return PreparedImpulse(prepared, addedDelay, dcGroupDelay(prepared))
+    }
+
+    fun preparedCrc(sourceCrc: Int, legacyDirect: Boolean): Int =
+        if (legacyDirect) sourceCrc else sourceCrc xor CORRECTED_RATE_CRC_TAG
 
     fun harmonicAmount(percent: Float): Float =
         ((percent.takeIf(Float::isFinite) ?: 0f).coerceIn(0f, 100f) / 100f).let { it * it }
@@ -80,6 +141,48 @@ object DarwinOversampling {
         }
     }
 
+    private fun isIdentity(samples: FloatArray): Boolean {
+        if (abs(samples[0] - 1f) > IDENTITY_EPSILON)
+            return false
+        for (index in 1 until samples.size)
+            if (abs(samples[index]) > IDENTITY_EPSILON)
+                return false
+        return true
+    }
+
+    private fun sinc(value: Double): Double =
+        if (abs(value) < SINC_EPSILON) 1.0 else sin(PI * value) / (PI * value)
+
+    private fun compensatedSum(samples: DoubleArray): Double {
+        var sum = 0.0
+        var compensation = 0.0
+        for (value in samples) {
+            val corrected = value - compensation
+            val next = sum + corrected
+            compensation = (next - sum) - corrected
+            sum = next
+        }
+        return sum
+    }
+
+    private fun dcGroupDelay(samples: FloatArray): Double {
+        var sum = 0.0
+        var weighted = 0.0
+        for (index in samples.indices) {
+            sum += samples[index]
+            weighted += index * samples[index]
+        }
+        return if (abs(sum) < MIN_REMAP_DC) Double.NaN else weighted / sum
+    }
+
     private const val RESPONSE_BINS = 2048
     private const val MAX_HARMONIC_ADDITION = 0.2f
+    private const val REMAP_TAPS = 133
+    private const val REMAP_BASE_DELAY = 2.0
+    private const val MIN_ENDPOINT_MAGNITUDE = 1e-6
+    private const val MIN_REMAP_DC = 1e-12
+    private const val SINC_EPSILON = 1e-12
+    private const val DELAY_EPSILON = 1e-12
+    private const val IDENTITY_EPSILON = 1e-7f
+    private const val CORRECTED_RATE_CRC_TAG = 0x44325231 // "D2R1"
 }

@@ -45,6 +45,13 @@ android {
         }
     }
 
+    testOptions {
+        unitTests.all {
+            it.systemProperty("parity.dump", System.getProperty("parity.dump", "false"))
+            it.systemProperty("parity.outDir", System.getProperty("parity.outDir", "build/parity-fixtures"))
+        }
+    }
+
     buildTypes {
         getByName("debug") {
             applicationIdSuffix = ".debug"
@@ -267,6 +274,7 @@ dependencies {
 
     // Unit tests
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.google.code.gson:gson:2.11.0")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
 }
