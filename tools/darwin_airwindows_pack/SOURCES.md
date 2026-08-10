@@ -1,10 +1,11 @@
 # Sources and attribution
 
 The designs in this pack are **exact fixed-parameter FIR renderings** of the DSP
-kernel of two Airwindows plug-ins by Chris Johnson (Average, ToneSlant). The
-upstream `AverageProc.cpp` / `ToneSlantProc.cpp` files are MIT-licensed
+kernel of four Airwindows plug-ins by Chris Johnson (Average, ToneSlant,
+PrimeFIR, SmoothEQ). The upstream `AverageProc.cpp` / `ToneSlantProc.cpp` /
+`PrimeFIRProc.cpp` / `SmoothEQProc.cpp` files are MIT-licensed
 (`Copyright (c) 2016 airwindows - Airwindows uses the MIT license`), so deriving
-the transfer function and embedding the dry/wet target into FIR taps is
+the transfer functions and embedding the dry/wet targets into FIR taps is
 permitted with attribution. Only the DSP equations were rendered; no Airwindows
 framework code (UI, routing, dithering, parameter infrastructure) is
 reproduced.
@@ -16,6 +17,9 @@ The pack generator and its documentation are GPL-3.0-or-later (repository
 |---|---|---|---|
 | `gentle_average` | Airwindows `Average` | `plugins/WinVST/Average/AverageProc.cpp` | `overallscale=(A*9)+1` (L26/151); fractional-remainder tap fill + `/overallscale` (L31-54/156-179); wet FIR `Σ f[i]·x[n-i]` (L78-98/203-223); dry/wet blend (L109-112/234-237) |
 | `warm_slant` | Airwindows `ToneSlant` | `plugins/WinVST/ToneSlant/ToneSlantProc.cpp` | `overallscale=(A*99)+1`, `f[0]=1/N` (L26-30); `f[k]=(1-k/N)/N` (L34); `applySlant=(B*2)-1` (L27); `out=x+applySlant*(x-2*Σ f[k]·x[n-k])` (L65-70) |
+| `clarity_brick` | Airwindows `PrimeFIR` | `plugins/WinVST/PrimeFIR/PrimeFIRProc.cpp` | `freq=pow(A,2)*π/2` (L11); `positionMiddle=sin(freq)*0.5` (L12); `freq/=overallscale` (L13); `window=max(2,min(B*256*overallscale,998))` (L14-15); `middle=int(window*positionMiddle)` (L17); non-prime taps `fir[k]=sinc((k-middle)*freq)*sin((k/window)*π)` (L19-30); direct-form FIR `y[n]=Σ fir[k]·x[n-k]` (L55-83) |
+| `smooth_tilt` | Airwindows `SmoothEQ` | `plugins/WinVST/SmoothEQ/SmoothEQProc.cpp` | six fixed Bessel lowpass banks, `A,B,C` from `pow(D,2)` and `D,E,F` from `pow(E,4)`, Tan-DF1 biquads (L17-40, 42-83); three cascade band-split + gain-merge stages (L92-129) |
+| `reference` | none | — | unit impulse; no third-party DSP source |
 
 Airwindows upstream: <https://github.com/airwindows/airwindows>
 Copyright (c) 2016 airwindows. Airwindows uses the MIT license.

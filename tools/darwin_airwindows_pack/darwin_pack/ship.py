@@ -68,7 +68,7 @@ def build(repo_root: Path) -> Path:
 
     sums = []
     for path in sorted(rel_dir.iterdir()):
-        if path.is_file():
+        if path.is_file() and path.name != "SHA256SUMS":
             sums.append(f"{sha256_of(path)}  {path.name}")
     (rel_dir / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
     print(f"[C9] release written to {rel_dir}")
@@ -80,13 +80,35 @@ def _write_licenses(rel_dir: Path) -> None:
         "# Licenses\n\n"
         "- This archive and its generator sources are licensed GPL-3.0-or-later "
         "(see repository `LICENSE`).\n"
-        "- The five FIR designs are exact fixed-parameter renderings of Chris "
+        "- The four filter designs are exact fixed-parameter renderings of Chris "
         "Johnson's Airwindows **Average**, **ToneSlant**, **PrimeFIR** and "
-        "**SmoothEQ** DSP, GPL-3.0, ported from the reference C++ "
+        "**SmoothEQ** DSP, MIT licensed, ported from the reference C++ "
         "(`plugins/WinVST/{Average,ToneSlant,PrimeFIR,SmoothEQ}/`).\n"
-        "- `reference_identity.flt` is a unit impulse; no third-party material.\n\n"
+        "- `reference_identity.flt` is a unit impulse; it contains no "
+        "Airwindows-derived DSP.\n\n"
         "Render equations and line citations are in "
-        "`tools/darwin_airwindows_pack/SOURCES.md`.\n",
+        "`tools/darwin_airwindows_pack/SOURCES.md`; the Airwindows copyright and "
+        "MIT permission notice are reproduced below and in that file.\n\n"
+        "## Airwindows MIT license\n\n"
+        "```\n"
+        "MIT License\n\n"
+        "Copyright (c) 2016 airwindows\n\n"
+        "Permission is hereby granted, free of charge, to any person obtaining a copy\n"
+        "of this software and associated documentation files (the \"Software\"), to deal\n"
+        "in the Software without restriction, including without limitation the rights\n"
+        "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n"
+        "copies of the Software, and to permit persons to whom the Software is\n"
+        "furnished to do so, subject to the following conditions:\n\n"
+        "The above copyright notice and this permission notice shall be included in all\n"
+        "copies or substantial portions of the Software.\n\n"
+        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n"
+        "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n"
+        "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n"
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n"
+        "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n"
+        "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n"
+        "SOFTWARE.\n"
+        "```\n",
         encoding="utf-8",
     )
 

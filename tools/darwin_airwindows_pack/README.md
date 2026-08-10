@@ -2,15 +2,18 @@
 
 Builds `airwindows-inspired-darwin-v{core.VERSION}.zip`, a deterministic Darwin filter
 package for [RootlessJamesDSP](https://github.com/ThePBone/RootlessJamesDSP)
-containing three 256-tap FIR filters. Two are **exact fixed-parameter renderings**
+containing five 256-tap FIR filters. Four are **exact fixed-parameter renderings**
 of the (MIT-licensed) Airwindows processing equations; see `SOURCES.md` for the
-line-by-line citations.
+line-by-line citations. The fifth (`reference_identity.flt`) is a unit impulse
+with no third-party content.
 
 | key | file | character |
 |---|---|---|
 | `reference` | `reference_identity.flt` | unit impulse; validates the decode/normalize chain and shortcuts to one tap |
 | `gentle_average` | `gentle_average.flt` | Airwindows Average, **A=1/9, B=0.25** -> two-tap blend `[0.875, 0.125]` (gentle, monotonic, no notch) |
 | `warm_slant` | `warm_slant.flt` | Airwindows ToneSlant, **A=0.35, B=0.425** (applySlant -0.15) -> flat warm shelf, 20 kHz around -1.4 dB |
+| `clarity_brick` | `clarity_brick.flt` | Airwindows PrimeFIR, **A=0.9, B=1.0** (non-prime windowed-sinc, exact linear-phase high-cut) |
+| `smooth_tilt` | `smooth_tilt.flt` | Airwindows SmoothEQ, **treble=0.8, mid=1.0, bass=1.0, D=0.87, E=0.88** (smooth extended tilt) |
 
 ## Contract (C1/C2)
 
@@ -29,7 +32,7 @@ fractional-delay alignment, 256->133 remap, headroom, harmonics). Equivalence is
 
 ```pwsh
 python -m darwin_pack.reports  out      # parameter-sweep, runtime-response, validation, multi-rate
-python -m darwin_pack.ship              # packages/darwin/airwindows-inspired/v0.1.0-alpha.1/
+python -m darwin_pack.ship              # packages/darwin/airwindows-inspired/v0.2.0-alpha.1/
 ```
 
 Outputs:
@@ -41,19 +44,19 @@ Outputs:
 - `out/SHA256SUMS`, and a `plots/` folder (matplotlib, git-ignored with `out/`)
 
 The shipped snapshot (deterministic zip + selected `.flt` + reports + SHA256SUMS
-+ `README.md` + `LICENSES.md`) lands in `packages/darwin/airwindows-inspired/v0.1.0-alpha.1/`.
++ `README.md` + `LICENSES.md`) lands in `packages/darwin/airwindows-inspired/v0.2.0-alpha.1/`.
 
 ## Tests
 
 ```pwsh
-python -m pytest tests -q          # 30 tests
+python -m pytest tests -q          # 36+ tests
 # Kotlin: :app:testRootlessFullDebugUnitTest  (47 tests, incl. 3 parity suites)
 ```
 
 ## Layout
 
 - `darwin_pack/core.py`        - int32 encode/decode, app-decode simulation, package I/O
-- `darwin_pack/designs.py`     - the three designs (exact Airwindows renderings)
+- `darwin_pack/designs.py`     - the five designs (four exact Airwindows renderings + reference)
 - `darwin_pack/runtime.py`     - verbaPort of DarwinOversampling.kt (C1)
 - `darwin_pack/pipeline.py`    - staged analysis pipeline mirroring the app read path
 - `darwin_pack/analyze.py`     - frequency/phase/group-delay/step helpers
