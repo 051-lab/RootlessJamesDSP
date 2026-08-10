@@ -16,6 +16,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  darwin-verify:
+    name: Verify Darwin Python suite
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@42375524e23c412d93fb67b499b163f2e01c5a20 # v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tools/darwin_airwindows_pack/requirements.txt
+
+      - name: Install Python dependencies
+        run: python -m pip install -r tools/darwin_airwindows_pack/requirements.txt
+
+      - name: Run Darwin generator and package tests
+        run: python -m pytest tools/darwin_airwindows_pack/tests -q
+
   verify:
     name: Verify ${{ matrix.flavor }}
     runs-on: ubuntu-24.04
@@ -65,9 +86,13 @@ jobs:
           path: app/build/outputs/apk/${{ matrix.output }}/debug/*.apk
           if-no-files-found: error
 
-  instrumented-tests:
-    name: Native instrumented tests
+instrumented-tests:
+    name: Native instrumented tests (API ${{ matrix.api-level }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [34, 35]
 
     steps:
       - name: Check out repository
@@ -101,7 +126,7 @@ jobs:
       - name: Run native and Android integration tests
         uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
         with:
-          api-level: 35
+          api-level: ${{ matrix.api-level }}
           arch: x86_64
           profile: pixel_6
           disable-animations: true
@@ -111,7 +136,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: instrumented-test-reports
+          name: instrumented-test-reports-api${{ matrix.api-level }}
           path: |
             app/build/outputs/androidTest-results/connected
             app/build/reports/androidTests/connected
