@@ -174,6 +174,22 @@ android {
     namespace = "me.timschneeberger.rootlessjamesdsp"
 }
 
+androidComponents {
+    onVariants(
+        selector()
+            .withBuildType("debug")
+            .withFlavor("version", "rootless")
+            .withFlavor("dependencies", "fdroid")
+    ) { variant ->
+        variant.applicationId.set("me.timschneeberger.rootlessjamesdsp.rjdsp.debug")
+    }
+}
+
+tasks.configureEach {
+    if (name == "processRootlessFdroidDebugGoogleServices")
+        enabled = false
+}
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
