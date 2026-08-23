@@ -36,6 +36,33 @@ class AudioOutputStageInstrumentedTest {
                 "selecting the initialized 48 kHz route took ${elapsedMillis}ms",
                 elapsedMillis < MAX_STARTUP_SAMPLE_RATE_MILLIS,
             )
+            if (elapsedMillis > STARTUP_SAMPLE_RATE_DIAGNOSTIC_BUDGET_MILLIS) {
+                Log.w(
+                    TAG,
+                    "selecting the initialized route took ${elapsedMillis}ms, " +
+                        "exceeding the diagnostic budget of ${STARTUP_SAMPLE_RATE_DIAGNOSTIC_BUDGET_MILLIS}ms " +
+                        "(hard cap ${MAX_STARTUP_SAMPLE_RATE_MILLIS}ms). " +
+                        "A sustained violation points at the early-return in " +
+                        "JamesDSPSetSampleRate being bypassed.",
+                )
+            } else {
+                Log.i(TAG, "selecting the initialized route took ${elapsedMillis}ms")
+            }
+
+            // Deterministic supplement to the timing assertion: the no-op call
+            // must not have reset the output stage. The limiter's native state
+            // (gain reduction) survives a true no-op, and would be erased by a
+            // full refresh path.
+            assertTrue(engine.setOutputControl(TRUE_PEAK_THRESHOLD_DB, 60f, 0f))
+            assertTrue(engine.setOutputLimiterEnabled(true))
+            val reductionBefore = processLoudSine(engine)
+            engine.setDirectSamplingRate(SAMPLE_RATE.toFloat())
+            val reductionAfterNoOp = engine.getLimiterGainReduction()
+            assertTrue(
+                "same-rate route selection must preserve limiter state " +
+                    "($reductionBefore -> $reductionAfterNoOp)",
+                abs(reductionBefore - reductionAfterNoOp) < LIMITER_NOOP_TOLERANCE_DB,
+            )
         }
     }
 
@@ -288,6 +315,11 @@ class AudioOutputStageInstrumentedTest {
         }
     }
 
+    private fun processLoudSine(engine: JamesDspLocalEngine): Float {
+        processSine(engine, frequency = 12_000.0, amplitude = 1f)
+        return engine.getLimiterGainReduction()
+    }
+
     private fun processSine(
         engine: JamesDspLocalEngine,
         frequency: Double,
@@ -356,6 +388,8 @@ class AudioOutputStageInstrumentedTest {
 
     companion object {
         private const val MAX_STARTUP_SAMPLE_RATE_MILLIS = 2_000
+        private const val STARTUP_SAMPLE_RATE_DIAGNOSTIC_BUDGET_MILLIS = 150
+        private const val LIMITER_NOOP_TOLERANCE_DB = 0.01f
         private const val TAG = "AudioOutputStageTest"
         private const val SAMPLE_RATE = 48_000
         private const val BLOCK_FRAMES = 1_024

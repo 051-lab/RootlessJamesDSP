@@ -86,7 +86,7 @@ jobs:
           path: app/build/outputs/apk/${{ matrix.output }}/debug/*.apk
           if-no-files-found: error
 
-instrumented-tests:
+  instrumented-tests:
     name: Native instrumented tests (API ${{ matrix.api-level }})
     runs-on: ubuntu-24.04
     strategy:
