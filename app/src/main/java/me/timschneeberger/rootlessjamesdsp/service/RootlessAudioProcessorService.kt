@@ -270,12 +270,18 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     override fun onDestroy() {
         isServiceDisposing = true
 
-        // Stop recording and release engine
-        stopRecording()
-        pendingDarwinUpdate.getAndSet(null)?.engine?.close()
-        stopDarwinMaintenance()
+        // Stop recording before releasing any native engine used by the worker.
+        // If a device refuses to unblock audio I/O, leave native state alive rather
+        // than freeing it while the audio thread may still be inside JNI.
+        val recorderStopped = stopRecording()
+        if (recorderStopped) {
+            pendingDarwinUpdate.getAndSet(null)?.engine?.close()
+            stopDarwinMaintenance()
+            engine.close()
+        } else {
+            Timber.e("Recorder thread did not terminate; retaining native engines")
+        }
         applicationScope.cancel()
-        engine.close()
 
         // Stop foreground service
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -791,8 +797,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     // Terminate recording thread
     @Synchronized
-    fun stopRecording() {
-        val thread = recorderThread ?: return
+    fun stopRecording(): Boolean {
+        val thread = recorderThread ?: return true
         isProcessorDisposing = true
         runCatching {
             activeRecorder?.takeIf { it.recordingState == AudioRecord.RECORDSTATE_RECORDING }?.stop()
@@ -804,18 +810,21 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         if (thread !== Thread.currentThread()) {
             var interrupted = false
-            while (thread.isAlive) {
-                try {
-                    thread.join()
-                } catch (_: InterruptedException) {
-                    interrupted = true
-                }
+            try {
+                thread.join(RECORDING_THREAD_SHUTDOWN_TIMEOUT_MS)
+            } catch (_: InterruptedException) {
+                interrupted = true
             }
             if (interrupted)
                 Thread.currentThread().interrupt()
         }
-        if (recorderThread === thread)
+
+        val stopped = !thread.isAlive
+        if (!stopped)
+            Timber.e("Recorder thread did not stop within ${RECORDING_THREAD_SHUTDOWN_TIMEOUT_MS}ms")
+        else if (recorderThread === thread)
             recorderThread = null
+        return stopped
     }
 
     private fun writeFully(track: AudioTrack, buffer: ShortArray, size: Int) {
@@ -1240,6 +1249,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     companion object {
         const val SESSION_LOSS_MAX_RETRIES = 1
+        private const val RECORDING_THREAD_SHUTDOWN_TIMEOUT_MS = 5_000L
         const val STATUS_UPDATE_INTERVAL_MS = 1000L
         const val MIN_BUFFER_SAMPLES = 128
         const val MAX_BUFFER_SAMPLES = 16384
