@@ -13,7 +13,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 CORE_REPO = ROOT / 'app/src/main/cpp/libjamesdsp'
 CORE = CORE_REPO / 'Main/libjamesdsp/jni/jamesdsp/jdsp'
-QUALIFIED_CORE = '8712ac70e97990630362ed394290f132dc0dca73'
+QUALIFIED_CORE = 'bf758241961be5871294b3172b05fb6134ed0cde'
 UNSAFE = {'-Ofast', '-ffast-math', '-ffinite-math-only', '-funsafe-math-optimizations',
           '-fassociative-math', '-freciprocal-math', '-fno-signed-zeros'}
 ABIS = ('armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64')
