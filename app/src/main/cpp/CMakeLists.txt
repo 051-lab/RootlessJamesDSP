@@ -5,8 +5,9 @@
 
 cmake_minimum_required(VERSION 3.22.1)
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -ffunction-sections -fdata-sections -Ofast -ftree-vectorize -DDEBUG")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffunction-sections -fdata-sections -Ofast -ftree-vectorize -DDEBUG")
+option(JDSP_ANDROID_TEST_PROBES "Include Android instrumentation-only probes" OFF)
+add_compile_options(-ffunction-sections -fdata-sections -fno-fast-math -ffp-contract=off)
+add_compile_definitions($<$<CONFIG:Debug>:DEBUG>)
 
 # Declares and names the project.
 project(jamesdsp LANGUAGES C)
@@ -32,6 +33,9 @@ add_library( # Sets the name of the library.
         EELStdOutExtension.h)
 
 target_compile_options(jamesdsp PRIVATE -O2)
+if(JDSP_ANDROID_TEST_PROBES)
+    target_compile_definitions(jamesdsp-wrapper PRIVATE JDSP_ANDROID_TEST_PROBES=1)
+endif()
 target_compile_options(jamesdsp PRIVATE -std=gnu11)
 target_include_directories(jamesdsp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libjamesdsp/Main/libjamesdsp/jni/jamesdsp/jdsp/)
 

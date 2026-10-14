@@ -10,6 +10,7 @@
 #include <mutex>
 #include <new>
 #include <unordered_set>
+#include <vector>
 
 #include "JamesDspWrapper.h"
 #include "JArrayList.h"
@@ -363,6 +364,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setDirectSampli
     JamesDSPSetSampleRate(dsp, sample_rate, force_refresh);
 }
 
+#ifdef JDSP_ANDROID_TEST_PROBES
 // Test-only diagnostic: returns the engine's current sample-rate state as
 // {trueSampleRate, fs, enableASRC, directSampleRate}. It mirrors the invariant
 // guarded by the early-return in JamesDSPSetSampleRate and lets instrumented
@@ -388,6 +390,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspStateProbe_getSamplingS
     env->SetFloatArrayRegion(result, 0, 4, state);
     return result;
 }
+
+#endif
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setBlockSize(JNIEnv *env,
@@ -939,29 +943,25 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_enumerateEelVar
     // Return empty array if DECLARE failed
     DECLARE_DSP(array.getJavaReference())
 
-    if(dsp->eel.vm == nullptr)
+    size_t required = 0;
+    jdsp_lock(dsp);
+    const int queried = LiveProgBankCopyVariables(dsp->liveprogBank, 0, nullptr, 0, &required);
+    jdsp_unlock(dsp);
+    if(queried != 1 || required == 0)
         return array.getJavaReference();
-
-    auto *ctx = (compileContext*)dsp->eel.vm;
-    for (int i = 0; i < ctx->varTable_numBlocks; i++)
+    std::vector<LiveProgVariableSnapshot> variables;
+    try { variables.resize(required); }
+    catch(const std::bad_alloc&) { return array.getJavaReference(); }
+    jdsp_lock(dsp);
+    const int copied = LiveProgBankCopyVariables(dsp->liveprogBank, 0, variables.data(), variables.size(), &required);
+    jdsp_unlock(dsp);
+    if(copied != 1)
+        return array.getJavaReference();
+    for(size_t i = 0; i < required; ++i)
     {
-        for (int j = 0; j < NSEEL_VARS_PER_BLOCK; j++)
-        {
-            // TODO fix string handling (broke after last libjamesdsp update)
-            const char *valid = nullptr;//(char*)GetStringForIndex(ctx->region_context, ctx->varTable_Values[i][j], 1);
-            bool isString = valid;
-
-            if (ctx->varTable_Names[i][j])
-            {
-                const char* name = ctx->varTable_Names[i][j];
-                const std::string value = isString
-                    ? valid
-                    : std::to_string(ctx->varTable_Values[i][j]);
-
-                auto var = EelVmVariable(env, name, value.c_str(), isString);
-                array.add(var.getJavaReference());
-            }
-        }
+        const auto value = std::to_string(variables[i].value);
+        auto var = EelVmVariable(env, variables[i].name, value.c_str(), false);
+        if(var.isValid()) array.add(var.getJavaReference());
     }
 
     return array.getJavaReference();
@@ -972,7 +972,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_manipulateEelVa
                                                                                       jstring name, jfloat value)
 {
     DECLARE_DSP_B
-    if(dsp->eel.vm == nullptr || name == nullptr)
+    if(dsp->liveprogBank == nullptr || name == nullptr)
         return false;
 
     const char *nativeName = env->GetStringUTFChars(name, nullptr);
@@ -991,7 +991,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_freezeLiveprogE
 {
     DECLARE_DSP_V
     jdsp_lock(dsp);
-    dsp->eel.active = !freeze;
+    LiveProgBankSetEnabled(dsp->liveprogBank, 0, !freeze);
     jdsp_unlock(dsp);
     LOGD("JamesDspWrapper::freezeLiveprogExecution: Liveprog execution has been %s", (freeze ? "frozen" : "resumed"));
 }
