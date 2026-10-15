@@ -19,6 +19,9 @@ public:
     void leave() noexcept {
         state_.fetch_and(~active, std::memory_order_release);
     }
+    bool isClosed() const noexcept {
+        return (state_.load(std::memory_order_acquire) & closed) != 0;
+    }
     void beginClose() noexcept {
         state_.fetch_or(closed, std::memory_order_acq_rel);
     }
