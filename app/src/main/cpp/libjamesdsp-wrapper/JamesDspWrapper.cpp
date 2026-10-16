@@ -624,9 +624,14 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setVdc(JNIEnv *
         {
             LOGE("JamesDspWrapper::setVdc: Call to DDCEnable(wrapper->dsp) failed. Invalid DDC parameter?");
             LOGE("JamesDspWrapper::setVdc: Disabling DDC engine");
-            env->CallVoidMethod(wrapper->callbackInterface, wrapper->callbackOnVdcParseError);
-
             DDCDisable(dsp);
+            jobject callback = env->NewLocalRef(wrapper->callbackInterface);
+            const jmethodID onError = wrapper->callbackOnVdcParseError;
+            if(callback != nullptr)
+            {
+                env->CallVoidMethod(callback, onError);
+                env->DeleteLocalRef(callback);
+            }
             return false;
         }
     }
@@ -886,8 +891,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
         return true;
     }
 
-    env->CallVoidMethod(wrapper->callbackInterface, wrapper->callbackOnLiveprogExec, id);
-
     char errorBuffer[512] = { 0 };
     int ret = LiveProgStringParser(dsp, (char*)nativeString, errorBuffer, sizeof(errorBuffer)); // Ignore constness, libjamesdsp does not modify it
     env->ReleaseStringUTFChars(liveprogContent, nativeString);
@@ -902,11 +905,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
         LOGW("JamesDspWrapper::setLiveprog: %s", checkErrorCode(ret));
     }
 
-    jstring errorStringJni = errorString == nullptr ? nullptr : env->NewStringUTF(errorString);
-    env->CallVoidMethod(wrapper->callbackInterface, wrapper->callbackOnLiveprogResult, ret, id, errorStringJni);
-    if(errorStringJni != nullptr)
-        env->DeleteLocalRef(errorStringJni);
-
     if(ret > 0)
     {
         if(enable)
@@ -916,6 +914,23 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
     }
     else if(!enable)
         LiveProgDisable(dsp);
+
+    // A listener may synchronously close this engine. Finish native work first,
+    // snapshot the recipient and never dereference wrapper/dsp after delivery.
+    jobject callback = env->NewLocalRef(wrapper->callbackInterface);
+    const jmethodID onExec = wrapper->callbackOnLiveprogExec;
+    const jmethodID onResult = wrapper->callbackOnLiveprogResult;
+    jstring errorStringJni = callback == nullptr || errorString == nullptr ? nullptr : env->NewStringUTF(errorString);
+    if(callback != nullptr && !env->ExceptionCheck())
+    {
+        env->CallVoidMethod(callback, onExec, id);
+        if(!env->ExceptionCheck())
+            env->CallVoidMethod(callback, onResult, ret, id, errorStringJni);
+    }
+    if(errorStringJni != nullptr)
+        env->DeleteLocalRef(errorStringJni);
+    if(callback != nullptr)
+        env->DeleteLocalRef(callback);
     return ret > 0;
 }
 

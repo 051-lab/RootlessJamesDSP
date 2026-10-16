@@ -34,3 +34,20 @@ add_executable(android_global_memory dsp_global_memory_test.cpp "${wrapper}/Andr
 target_include_directories(android_global_memory PRIVATE "${wrapper}")
 target_link_libraries(android_global_memory PRIVATE jdsp_core_baseline)
 add_test(NAME android_global_memory COMMAND android_global_memory)
+
+# Use the actual pinned Android JNI declarations with a host function-table
+# fixture. This executes production JNI entrypoints, not a JVM or Android VM.
+set(android_jni "$ENV{HOME}/Android/Sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include/jni.h")
+if(NOT EXISTS "${android_jni}")
+    message(FATAL_ERROR "Pinned Android JNI header missing: ${android_jni}")
+endif()
+configure_file("${android_jni}" "${CMAKE_CURRENT_BINARY_DIR}/android-jni/jni.h" COPYONLY)
+add_executable(android_jni_callbacks jni_callback_lifetime_test.cpp "${wrapper}/DspGlobalMemory.cpp")
+target_include_directories(android_jni_callbacks PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/android-jni" "${CMAKE_CURRENT_LIST_DIR}/host_android" "${wrapper}/../libcrashlytics-connector")
+target_compile_options(android_jni_callbacks PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(android_jni_callbacks PRIVATE -Wl,--gc-sections)
+target_link_libraries(android_jni_callbacks PRIVATE jdsp_core_baseline)
+add_test(NAME android_jni_close_exec COMMAND android_jni_callbacks)
+add_test(NAME android_jni_close_result COMMAND android_jni_callbacks result)
+add_test(NAME android_jni_exception COMMAND android_jni_callbacks throw)
+add_test(NAME android_jni_vdc_close COMMAND android_jni_callbacks vdc)
