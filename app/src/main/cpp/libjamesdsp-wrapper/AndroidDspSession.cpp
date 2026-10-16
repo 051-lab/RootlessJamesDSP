@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <utility>
 extern "C" {
 #include "jdsp_header.h"
 #include "Effects/liveprogEngineBridge.h"
@@ -62,19 +63,31 @@ bool AndroidDspSession::tryProcess(PcmFormat format,const void* input,void* outp
     }
     return true;
 }
-bool AndroidDspSession::withControl(const std::function<void(dspsys*,LiveProgRuntime*)>& operation) {
-    std::lock_guard<std::mutex> lock(control_);
-    while(!admission_.tryEnter()) {
-        if(admission_.isClosed()) return false;
+AndroidDspSession::ControlAccess::ControlAccess(AndroidDspSession& session):lock_(session.control_) {
+    while(!session.admission_.tryEnter()) {
+        if(session.admission_.isClosed()){lock_.unlock();return;}
         std::this_thread::yield();
     }
-    LeaveAdmission leave{admission_};
-    // No processing can overlap this scope. Runtime candidates must be consumed
-    // or discarded before final close, and no native pointers may escape it.
-    if(LiveProgEngineControlEnter(dsp_)!=LIVEPROG_RUNTIME_OK) return false;
-    struct LeaveCore { dspsys* dsp; ~LeaveCore(){LiveProgEngineControlLeave(dsp);} } core{dsp_};
-    operation(dsp_,runtime_);
-    return true;
+    if(LiveProgEngineControlEnter(session.dsp_)!=LIVEPROG_RUNTIME_OK) {
+        session.admission_.leave();lock_.unlock();return;
+    }
+    owner_=&session;
+}
+AndroidDspSession::ControlAccess::ControlAccess(ControlAccess&& other) noexcept:
+    owner_(std::exchange(other.owner_,nullptr)),lock_(std::move(other.lock_)){}
+AndroidDspSession::ControlAccess::~ControlAccess(){reset();}
+dspsys* AndroidDspSession::ControlAccess::dsp() const noexcept{return owner_?owner_->dsp_:nullptr;}
+LiveProgRuntime* AndroidDspSession::ControlAccess::runtime() const noexcept{return owner_?owner_->runtime_:nullptr;}
+void AndroidDspSession::ControlAccess::reset() noexcept {
+    if(!owner_)return;
+    LiveProgEngineControlLeave(owner_->dsp_);
+    owner_->admission_.leave();owner_=nullptr;lock_.unlock();
+}
+AndroidDspSession::ControlAccess AndroidDspSession::control(){return ControlAccess(*this);}
+bool AndroidDspSession::withControl(const std::function<void(dspsys*,LiveProgRuntime*)>& operation) {
+    auto access=control();
+    if(!access)return false;
+    operation(access.dsp(),access.runtime());return true;
 }
 void AndroidDspSession::beginClose() { admission_.beginClose(); }
 void AndroidDspSession::finishClose() {

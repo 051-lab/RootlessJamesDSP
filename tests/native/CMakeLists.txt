@@ -42,7 +42,7 @@ if(NOT EXISTS "${android_jni}")
     message(FATAL_ERROR "Pinned Android JNI header missing: ${android_jni}")
 endif()
 configure_file("${android_jni}" "${CMAKE_CURRENT_BINARY_DIR}/android-jni/jni.h" COPYONLY)
-add_executable(android_jni_callbacks jni_callback_lifetime_test.cpp "${wrapper}/DspGlobalMemory.cpp")
+add_executable(android_jni_callbacks jni_callback_lifetime_test.cpp "${wrapper}/DspGlobalMemory.cpp" "${wrapper}/AndroidDspSession.cpp")
 target_include_directories(android_jni_callbacks PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/android-jni" "${CMAKE_CURRENT_LIST_DIR}/host_android" "${wrapper}/../libcrashlytics-connector")
 target_compile_options(android_jni_callbacks PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(android_jni_callbacks PRIVATE -Wl,--gc-sections)
@@ -73,3 +73,8 @@ add_test(NAME android_jni_stdout_threads COMMAND android_jni_callbacks threads)
 add_test(NAME android_jni_handle_close_drain COMMAND android_jni_callbacks handles)
 
 add_test(NAME android_jni_alloc_recreate COMMAND android_jni_callbacks alloc)
+
+add_test(NAME android_jni_shared_runtime COMMAND android_jni_callbacks runtime)
+set_tests_properties(android_jni_shared_runtime android_jni_handle_close_drain PROPERTIES TIMEOUT 60)
+
+set_tests_properties(android_jni_close_exec android_jni_close_result android_jni_exception android_jni_vdc_close android_jni_stdout android_jni_stdout_threads android_jni_alloc_recreate PROPERTIES TIMEOUT 60)

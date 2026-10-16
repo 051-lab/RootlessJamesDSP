@@ -13,6 +13,23 @@ enum class PcmFormat { S16, S32, F32, S24InS32, PackedS24 };
 // All native DSP/runtime access is scoped to processing or serialized control.
 class AndroidDspSession {
 public:
+    // Thread-affine control scope. Release before any Java listener upcall.
+    class ControlAccess {
+        friend class AndroidDspSession;
+        explicit ControlAccess(AndroidDspSession&);
+        AndroidDspSession* owner_=nullptr;
+        std::unique_lock<std::mutex> lock_;
+    public:
+        ControlAccess(const ControlAccess&)=delete;
+        ControlAccess& operator=(const ControlAccess&)=delete;
+        ControlAccess(ControlAccess&&) noexcept;
+        ~ControlAccess();
+        explicit operator bool() const noexcept{return owner_!=nullptr;}
+        dspsys* dsp() const noexcept;
+        LiveProgRuntime* runtime() const noexcept;
+        void reset() noexcept;
+    };
+    ControlAccess control();
     static std::unique_ptr<AndroidDspSession> create(float rate, size_t capacity);
     ~AndroidDspSession();
     bool tryProcess(PcmFormat, const void* input, void* output, size_t frames);

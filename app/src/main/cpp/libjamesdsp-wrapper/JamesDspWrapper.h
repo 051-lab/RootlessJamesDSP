@@ -3,10 +3,13 @@
 
 #include <jni.h>
 #include "LiveprogOutput.h"
+#include "AndroidDspSession.h"
 
 typedef struct
 {
-    void* dsp;
+    std::unique_ptr<AndroidDspSession> session;
+    bool liveprogEnabled=false;
+    bool liveprogFrozen=false;
     LiveprogOutput output;
     jobject callbackInterface;
     jmethodID callbackOnLiveprogOutput;
