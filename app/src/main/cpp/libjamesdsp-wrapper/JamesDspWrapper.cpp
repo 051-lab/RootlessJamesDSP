@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "JamesDspWrapper.h"
+#include "DspGlobalMemory.h"
 #include "JArrayList.h"
 #include "EelVmVariable.h"
 
@@ -22,8 +23,6 @@ extern "C" {
 }
 
 static JavaVM* javaVm = nullptr;
-static std::mutex globalMemoryMutex;
-static size_t globalMemoryUsers = 0;
 static std::mutex stdoutHandlerMutex;
 static JamesDspWrapper* stdoutHandlerOwner = nullptr;
 static std::mutex liveWrapperMutex;
@@ -41,24 +40,8 @@ static bool claimLiveWrapper(JamesDspWrapper* wrapper)
     return wrapper != nullptr && liveWrappers.erase(wrapper) != 0;
 }
 
-static void retainGlobalMemory()
-{
-    std::lock_guard<std::mutex> lock(globalMemoryMutex);
-    if(globalMemoryUsers++ == 0)
-        JamesDSPGlobalMemoryAllocation();
-}
-
-static void releaseGlobalMemory()
-{
-    std::lock_guard<std::mutex> lock(globalMemoryMutex);
-    if(globalMemoryUsers == 0)
-    {
-        LOGE("JamesDspWrapper: global memory reference count underflow")
-        return;
-    }
-    if(--globalMemoryUsers == 0)
-        JamesDSPGlobalMemoryDeallocation();
-}
+static void retainGlobalMemory() { retainDspGlobalMemory(); }
+static void releaseGlobalMemory() { releaseDspGlobalMemory(); }
 
 // C interop
 inline JamesDSPLib* cast(void* raw){
@@ -293,6 +276,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_runBenchmark(JN
         return;
     }
 
+    DspGlobalMemoryLease globalMemory;
     JamesDSP_Start_benchmark();
     JamesDSP_Save_benchmark(c0, c1);
 
@@ -322,6 +306,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_loadBenchmark(J
         return;
     }
 
+    DspGlobalMemoryLease globalMemory;
     JamesDSP_Load_benchmark(c0, c1);
 
     env->ReleaseDoubleArrayElements(jc0, c0, JNI_ABORT);

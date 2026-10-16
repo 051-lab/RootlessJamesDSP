@@ -1,4 +1,5 @@
 #include "AndroidDspSession.h"
+#include "DspGlobalMemory.h"
 #include <cmath>
 #include <climits>
 #include <cstdint>
@@ -11,16 +12,6 @@ extern "C" {
 #include "Effects/liveprogEngineBridge.h"
 }
 namespace {
-std::mutex globalMutex;
-size_t globalUsers = 0;
-void retainGlobals() {
-    std::lock_guard<std::mutex> lock(globalMutex);
-    if(globalUsers++ == 0) JamesDSPGlobalMemoryAllocation();
-}
-void releaseGlobals() {
-    std::lock_guard<std::mutex> lock(globalMutex);
-    if(--globalUsers == 0) JamesDSPGlobalMemoryDeallocation();
-}
 size_t frameBytes(PcmFormat format) {
     switch(format) {
     case PcmFormat::S16: return 4;
@@ -39,7 +30,7 @@ std::unique_ptr<AndroidDspSession> AndroidDspSession::create(float rate, size_t 
        capacity == 0 || capacity > INT_MAX) return nullptr;
     std::unique_ptr<AndroidDspSession> session(new(std::nothrow) AndroidDspSession);
     if(!session) return nullptr;
-    retainGlobals(); session->globalMemory_=true;
+    retainDspGlobalMemory(); session->globalMemory_=true;
     session->dsp_=static_cast<JamesDSPLib*>(std::calloc(1,sizeof(JamesDSPLib)));
     if(!session->dsp_) return nullptr;
     JamesDSPInit(session->dsp_,static_cast<int>(capacity),rate);
@@ -99,5 +90,5 @@ void AndroidDspSession::finishClose() {
         LiveProgRuntimeReclaim(runtime_,nullptr);
         LiveProgRuntimeDestroy(&runtime_);
     }
-    if(globalMemory_ && !runtime_) {releaseGlobals();globalMemory_=false;}
+    if(globalMemory_ && !runtime_) {releaseDspGlobalMemory();globalMemory_=false;}
 }
