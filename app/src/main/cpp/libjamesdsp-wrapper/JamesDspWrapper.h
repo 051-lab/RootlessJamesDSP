@@ -2,10 +2,12 @@
 #define DSPHOST_H
 
 #include <jni.h>
+#include "LiveprogOutput.h"
 
 typedef struct
 {
     void* dsp;
+    LiveprogOutput output;
     jobject callbackInterface;
     jmethodID callbackOnLiveprogOutput;
     jmethodID callbackOnLiveprogExec;

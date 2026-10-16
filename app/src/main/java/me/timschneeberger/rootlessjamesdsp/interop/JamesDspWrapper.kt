@@ -10,6 +10,8 @@ object JamesDspWrapper {
     external fun alloc(callbacks: JamesDspCallbacks): JamesDspHandle
     external fun free(self: JamesDspHandle)
     external fun isHandleValid(self: JamesDspHandle): Boolean
+    // Serialized control worker only; returns dropped stdout messages.
+    external fun drainLiveprogOutput(self: JamesDspHandle): Long
 
     // Benchmarking
     external fun getBenchmarkSize(): Int

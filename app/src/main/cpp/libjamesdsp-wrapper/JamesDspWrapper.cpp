@@ -23,8 +23,6 @@ extern "C" {
 }
 
 static JavaVM* javaVm = nullptr;
-static std::mutex stdoutHandlerMutex;
-static JamesDspWrapper* stdoutHandlerOwner = nullptr;
 static std::mutex liveWrapperMutex;
 static std::unordered_set<JamesDspWrapper*> liveWrappers;
 
@@ -71,10 +69,21 @@ inline JamesDspWrapper* castWrapper(jlong raw){
      if(!isLiveWrapper(wrapper)) \
         return retval;
 
+class StdoutScope {
+public:
+    explicit StdoutScope(JamesDspWrapper* wrapper):previous_(getStdOutHandler()) {
+        setStdOutHandler(receiveLiveprogStdOut,wrapper);
+    }
+    ~StdoutScope(){setStdOutHandler(previous_.handler,previous_.userData);}
+private:
+    StdOutBinding previous_;
+};
+
 #define DECLARE_DSP(retval) \
     DECLARE_WRAPPER(retval) \
     auto* dsp = cast(wrapper->dsp); \
-    RETURN_IF_NULL(dsp, retval)
+    RETURN_IF_NULL(dsp, retval) \
+    StdoutScope stdoutScope(wrapper);
 
 #define DECLARE_WRAPPER_V DECLARE_WRAPPER()
 #define DECLARE_DSP_V DECLARE_DSP()
@@ -228,14 +237,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(JNIEnv *en
     }
     LOGD("JamesDspWrapper::dtor: freeing memory allocated at %lx", (long)self);
 
-    {
-        std::lock_guard<std::mutex> lock(stdoutHandlerMutex);
-        if(stdoutHandlerOwner == wrapper)
-        {
-            setStdOutHandler(nullptr, nullptr);
-            stdoutHandlerOwner = nullptr;
-        }
-    }
 
     JamesDSPFree(dsp);
     free(dsp);
@@ -874,13 +875,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
     if(id == nullptr || liveprogContent == nullptr)
         return false;
 
-    // Attach log listener
-    {
-        std::lock_guard<std::mutex> lock(stdoutHandlerMutex);
-        setStdOutHandler(receiveLiveprogStdOut, wrapper);
-        stdoutHandlerOwner = wrapper;
-    }
-
     const char *nativeString = env->GetStringUTFChars(liveprogContent, nullptr);
     if(nativeString == nullptr)
         return false;
@@ -1006,49 +1000,30 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_eelErrorCodeToS
 
 void receiveLiveprogStdOut(const char *buffer, void* userData)
 {
-    auto* self = static_cast<JamesDspWrapper*>(userData);
-    if(self == nullptr || javaVm == nullptr || buffer == nullptr)
-    {
-        LOGE("JamesDspWrapper::receiveLiveprogStdOut: Self reference is NULL");
-        LOGE("JamesDspWrapper::receiveLiveprogStdOut: Unhandled output: %s", buffer);
-        return;
-    }
+    auto* wrapper=static_cast<JamesDspWrapper*>(userData);
+    if(wrapper)wrapper->output.tryPush(buffer);
+}
 
-    JNIEnv* env = nullptr;
-    bool detachThread = false;
-    jint status = javaVm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
-    if(status == JNI_EDETACHED)
+// Called by the serialized control worker, never by audio processing. A listener
+// can close the engine: own all output bytes and Java references before delivery.
+extern "C" JNIEXPORT jlong JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_drainLiveprogOutput(JNIEnv* env,jobject,jlong self)
+{
+    DECLARE_WRAPPER(0)
+    auto batch=wrapper->output.take();
+    if(!batch.count)return batch.dropped;
+    jobject callback=env->NewLocalRef(wrapper->callbackInterface);
+    const jmethodID onOutput=wrapper->callbackOnLiveprogOutput;
+    if(callback==nullptr)return batch.dropped;
+    for(size_t i=0;i<batch.count && !env->ExceptionCheck();++i)
     {
-        if(javaVm->AttachCurrentThread(&env, nullptr) != JNI_OK)
-            return;
-        detachThread = true;
-    }
-    else if(status != JNI_OK)
-    {
-        return;
-    }
-
-    jobject callback = nullptr;
-    jmethodID callbackMethod = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(stdoutHandlerMutex);
-        if(stdoutHandlerOwner == self)
-        {
-            callback = env->NewLocalRef(self->callbackInterface);
-            callbackMethod = self->callbackOnLiveprogOutput;
-        }
-    }
-
-    jstring message = callback == nullptr ? nullptr : env->NewStringUTF(buffer);
-    if(message != nullptr && callbackMethod != nullptr)
-    {
-        env->CallVoidMethod(callback, callbackMethod, message);
+        jstring message=env->NewStringUTF(batch.messages[i].text);
+        if(message==nullptr)break;
+        env->CallVoidMethod(callback,onOutput,message);
         env->DeleteLocalRef(message);
     }
-    if(callback != nullptr)
-        env->DeleteLocalRef(callback);
-    if(detachThread)
-        javaVm->DetachCurrentThread();
+    env->DeleteLocalRef(callback);
+    return batch.dropped;
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *)

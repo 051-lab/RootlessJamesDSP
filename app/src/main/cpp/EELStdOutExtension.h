@@ -3,6 +3,9 @@
 
 typedef void (*stdOutHandler)(const char*, void*);
 
+typedef struct { stdOutHandler handler; void* userData; } StdOutBinding;
+extern StdOutBinding getStdOutHandler(void);
+
 extern void setStdOutHandler(stdOutHandler funcPtr, void* userData);
 extern int isStdOutHandlerSet();
 
