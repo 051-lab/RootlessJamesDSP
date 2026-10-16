@@ -4,6 +4,8 @@
 #include <cmath>
 #include <thread>
 #include <atomic>
+#include <future>
+#include <chrono>
 // Host libc exports ::log; Android logging namespace is isolated in this fixture.
 #define log jdsp_host_log
 #define NO_CRASHLYTICS 1
@@ -19,12 +21,24 @@ extern "C" {
 namespace log {void toCrashlytics(const char*,const char*,const char*,...) {}}
 #define CHECK(x) do{if(!(x)){std::fprintf(stderr,"FAIL %d: %s\n",__LINE__,#x);std::abort();}}while(0)
 static jlong handle;
+static std::atomic<bool> processHeld{false},releaseProcess{false};
+static void (*originalProcess)(dspsys*,float*,float*,size_t)=nullptr;
+static void holdProcess(dspsys* dsp,float* input,float* output,size_t frames){
+    processHeld.store(true,std::memory_order_release);
+    while(!releaseProcess.load(std::memory_order_acquire))std::this_thread::yield();
+    originalProcess(dsp,input,output,frames);
+}
 static int globals=1,locals=0,notifications=0;
 static bool pending=false,throwExec=false,closeResult=false,vdc=false,stdoutMode=false;
-struct FloatArray {float* data;jsize length;};
-static jsize arrayLength(JNIEnv*,jarray array){return reinterpret_cast<FloatArray*>(array)->length;}
-static jfloat* floats(JNIEnv*,jfloatArray array,jboolean*){return reinterpret_cast<FloatArray*>(array)->data;}
+struct HostArray {void* data;jsize length;};
+static jsize arrayLength(JNIEnv*,jarray array){return reinterpret_cast<HostArray*>(array)->length;}
+static jfloat* floats(JNIEnv*,jfloatArray array,jboolean*){return static_cast<jfloat*>(reinterpret_cast<HostArray*>(array)->data);}
 static void releaseFloats(JNIEnv*,jfloatArray,jfloat*,jint){}
+static jshort* shorts(JNIEnv*,jshortArray array,jboolean*){return static_cast<jshort*>(reinterpret_cast<HostArray*>(array)->data);}
+static jint* ints(JNIEnv*,jintArray array,jboolean*){return static_cast<jint*>(reinterpret_cast<HostArray*>(array)->data);}
+static void releaseShorts(JNIEnv*,jshortArray,jshort*,jint){}
+static void releaseInts(JNIEnv*,jintArray,jint*,jint){}
+
 static jstring newString(JNIEnv*,const char* text){++locals;return reinterpret_cast<jstring>(const_cast<char*>(text));}
 static const char* text(JNIEnv*,jstring string,jboolean*) {return reinterpret_cast<const char*>(string);}
 static void releaseText(JNIEnv*,jstring,const char*){}
@@ -43,7 +57,9 @@ static void notify(JNIEnv* env,jobject,jmethodID method,va_list arguments) {
     }
     CHECK(locals==1);++notifications;
     if(method==reinterpret_cast<jmethodID>(1)) {
-        auto* wrapper=castWrapper(handle);
+        auto current=wrapperRegistry.acquire(static_cast<uint64_t>(handle),false);
+        auto* wrapper=current.get();
+        CHECK(wrapper);
         CHECK(static_cast<JamesDSPLib*>(wrapper->dsp)->liveprogEnabled);
     }
     if((method==reinterpret_cast<jmethodID>(1) && !closeResult) ||
@@ -72,7 +88,9 @@ int main(int argc,char** argv){
     JNINativeInterface functions{};
     functions.GetStringUTFChars=text;functions.ReleaseStringUTFChars=releaseText;
     functions.NewLocalRef=local;functions.DeleteLocalRef=deleteLocal;functions.DeleteGlobalRef=deleteGlobal;
-    functions.NewStringUTF=newString;functions.GetArrayLength=arrayLength;functions.GetFloatArrayElements=floats;functions.ReleaseFloatArrayElements=releaseFloats;
+    functions.GetShortArrayElements=shorts;functions.ReleaseShortArrayElements=releaseShorts;
+    functions.GetIntArrayElements=ints;functions.ReleaseIntArrayElements=releaseInts;
+    functions.NewStringUTF=newString;functions.GetArrayLength=arrayLength;functions.GetHostArrayElements=floats;functions.ReleaseHostArrayElements=releaseFloats;
     functions.CallVoidMethodV=notify;functions.ExceptionCheck=noException;
     JNIEnv env{&functions};
     retainGlobalMemory();
@@ -84,13 +102,49 @@ int main(int argc,char** argv){
     wrapper->callbackOnLiveprogOutput=reinterpret_cast<jmethodID>(4);
     wrapper->callbackOnVdcParseError=reinterpret_cast<jmethodID>(3);
     wrapper->callbackOnLiveprogResult=reinterpret_cast<jmethodID>(2);
-    liveWrappers.insert(wrapper);handle=reinterpret_cast<jlong>(wrapper);
+    handle=static_cast<jlong>(wrapperRegistry.insert(std::unique_ptr<JamesDspWrapper>(wrapper)));
+    if(argc>1 && std::string(argv[1])=="handles"){
+        originalProcess=dsp->processFloatMultiplexd;dsp->processFloatMultiplexd=holdProcess;
+        float input[128]{},output[128]{};HostArray in{input,128},out{output,128};
+        auto processing=std::async(std::launch::async,[&]{Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(&env,nullptr,handle,reinterpret_cast<jfloatArray>(&in),reinterpret_cast<jfloatArray>(&out),0,128);});
+        while(!processHeld.load(std::memory_order_acquire))std::this_thread::yield();
+        auto closing=std::async(std::launch::async,[&]{Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(&env,nullptr,handle);});
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        while(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_isHandleValid(&env,nullptr,handle)){
+            CHECK(std::chrono::steady_clock::now()<deadline);std::this_thread::yield();
+        }
+        CHECK(closing.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+        releaseProcess.store(true,std::memory_order_release);processing.get();closing.get();
+        CHECK(globals==0);
+        CHECK(!Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_isHandleValid(&env,nullptr,handle));
+        Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(&env,nullptr,handle);
+        // Stale/denied entry preserves exactly the valid submitted range.
+        float fIn[8]={1,2,3,4,5,6,7,8},fOut[8]={};
+        jshort sIn[8]={1,2,3,4,5,6,7,8},sOut[8]={};
+        jint iIn[8]={1,2,3,4,5,6,7,8},iOut[8]={};
+        HostArray fi{fIn,8},fo{fOut,8},si{sIn,8},so{sOut,8},ii{iIn,8},io{iOut,8};
+        Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(&env,nullptr,handle,reinterpret_cast<jfloatArray>(&fi),reinterpret_cast<jfloatArray>(&fo),2,4);
+        Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(&env,nullptr,handle,reinterpret_cast<jshortArray>(&si),reinterpret_cast<jshortArray>(&so),2,4);
+        Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt32(&env,nullptr,handle,reinterpret_cast<jintArray>(&ii),reinterpret_cast<jintArray>(&io),2,4);
+        for(int i=0;i<4;++i)CHECK(fOut[i]==fIn[i+2] && sOut[i]==sIn[i+2] && iOut[i]==iIn[i+2]);
+        CHECK(fOut[4]==0 && sOut[4]==0 && iOut[4]==0);
+        fo.length=2;
+        Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(&env,nullptr,handle,reinterpret_cast<jfloatArray>(&fi),reinterpret_cast<jfloatArray>(&fo),0,4);
+        CHECK(fOut[0]==3 && fOut[1]==4);
+        Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(&env,nullptr,handle,reinterpret_cast<jfloatArray>(&fi),reinterpret_cast<jfloatArray>(&fi),2,4);
+        CHECK(fIn[0]==3 && fIn[1]==4 && fIn[2]==5 && fIn[3]==6 && fIn[4]==5);
+        auto packed=reinterpret_cast<jbooleanArray>(&si);
+        CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt24Packed(&env,nullptr,handle,packed)==packed);
+        auto unpacked=reinterpret_cast<jintArray>(&ii);
+        CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt8U24(&env,nullptr,handle,unpacked)==unpacked);
+        return 0;
+    }
     const char* source="@sample\nspl0*=.5;spl1*=.5;";
     if(stdoutMode){
         const char* printing="@init\nprintf(\"init1\");printf(\"init2\");counter=0;\n@sample\ncounter==0 ? printf(\"audio\");counter+=1;";
         CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(&env,nullptr,handle,true,reinterpret_cast<jstring>(2),reinterpret_cast<jstring>(const_cast<char*>(printing))));
         CHECK(notifications==0);
-        float input[128]{},output[128]{};FloatArray in{input,128},out{output,128};
+        float input[128]{},output[128]{};HostArray in{input,128},out{output,128};
         Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(&env,nullptr,handle,reinterpret_cast<jfloatArray>(&in),reinterpret_cast<jfloatArray>(&out),0,128);
         CHECK(notifications==0);
         CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_drainLiveprogOutput(&env,nullptr,handle)==0);

@@ -9,7 +9,8 @@
 #include <jni.h>
 #include <mutex>
 #include <new>
-#include <unordered_set>
+#include <cstring>
+#include "SessionHandles.h"
 #include <vector>
 
 #include "JamesDspWrapper.h"
@@ -23,20 +24,7 @@ extern "C" {
 }
 
 static JavaVM* javaVm = nullptr;
-static std::mutex liveWrapperMutex;
-static std::unordered_set<JamesDspWrapper*> liveWrappers;
-
-static bool isLiveWrapper(const JamesDspWrapper* wrapper)
-{
-    std::lock_guard<std::mutex> lock(liveWrapperMutex);
-    return wrapper != nullptr && liveWrappers.find(const_cast<JamesDspWrapper*>(wrapper)) != liveWrappers.end();
-}
-
-static bool claimLiveWrapper(JamesDspWrapper* wrapper)
-{
-    std::lock_guard<std::mutex> lock(liveWrapperMutex);
-    return wrapper != nullptr && liveWrappers.erase(wrapper) != 0;
-}
+static SessionHandles<JamesDspWrapper> wrapperRegistry;
 
 static void retainGlobalMemory() { retainDspGlobalMemory(); }
 static void releaseGlobalMemory() { releaseDspGlobalMemory(); }
@@ -50,23 +38,14 @@ inline JamesDSPLib* cast(void* raw){
     return static_cast<JamesDSPLib*>(raw);
 }
 
-inline JamesDspWrapper* castWrapper(jlong raw){
-    if(raw == 0)
-    {
-        LOGE("JamesDspWrapper::castWrapper: JamesDspWrapper pointer is NULL")
-    }
-    return reinterpret_cast<JamesDspWrapper*>(raw);
-}
-
 #define RETURN_IF_NULL(name, retval) \
     if(name == nullptr)      \
         return retval;
 
 #define DECLARE_WRAPPER(retval) \
-     if(self == 0L) \
-        return retval; \
-     auto* wrapper = castWrapper(self); \
-     if(!isLiveWrapper(wrapper)) \
+     auto wrapperLease = wrapperRegistry.acquire(static_cast<uint64_t>(self), false); \
+     auto* wrapper = wrapperLease.get(); \
+     if(wrapper == nullptr) \
         return retval;
 
 class StdoutScope {
@@ -83,6 +62,14 @@ private:
     DECLARE_WRAPPER(retval) \
     auto* dsp = cast(wrapper->dsp); \
     RETURN_IF_NULL(dsp, retval) \
+    StdoutScope stdoutScope(wrapper);
+
+// Audio performs one registry admission attempt; denied interleaved calls
+// still validate/copy the submitted range. Array-returning APIs return input.
+#define DECLARE_AUDIO_DSP \
+    auto wrapperLease = wrapperRegistry.acquire(static_cast<uint64_t>(self), true); \
+    auto* wrapper = wrapperLease.get(); \
+    auto* dsp = wrapper == nullptr ? nullptr : cast(wrapper->dsp); \
     StdoutScope stdoutScope(wrapper);
 
 #define DECLARE_WRAPPER_V DECLARE_WRAPPER()
@@ -210,32 +197,34 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
     }
 
     self->dsp = _dsp;
+    std::unique_ptr<JamesDspWrapper> owner(self);
+    uint64_t identity=0;
+    try { identity=wrapperRegistry.insert(std::move(owner)); }
+    catch(const std::bad_alloc&) { /* caller ownership is retained */ }
+    if(identity==0)
     {
-        std::lock_guard<std::mutex> lock(liveWrapperMutex);
-        liveWrappers.insert(self);
+        JamesDSPFree(_dsp);free(_dsp);releaseGlobalMemory();
+        env->DeleteGlobalRef(self->callbackInterface);
+        return 0;
     }
-
-    LOGD("JamesDspWrapper::ctor: memory allocated at %lx", (long)self);
-    return (long)self;
+    return static_cast<jlong>(identity);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(JNIEnv *env, jobject obj, jlong self)
 {
-    if(self == 0L)
-        return;
-    auto* wrapper = castWrapper(self);
-    if(!claimLiveWrapper(wrapper))
-        return;
+    auto retired=wrapperRegistry.remove(static_cast<uint64_t>(self));
+    if(!retired)return;
+    retired.drain();
+    auto* wrapper=retired.get();
     auto* dsp = cast(wrapper->dsp);
     if(dsp == nullptr)
     {
         if(wrapper->callbackInterface != nullptr)
             env->DeleteGlobalRef(wrapper->callbackInterface);
-        delete wrapper;
         return;
     }
-    LOGD("JamesDspWrapper::dtor: freeing memory allocated at %lx", (long)self);
+    LOGD("JamesDspWrapper::dtor: retiring handle %lld", static_cast<long long>(self));
 
 
     JamesDSPFree(dsp);
@@ -245,7 +234,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(JNIEnv *en
     releaseGlobalMemory();
 
     env->DeleteGlobalRef(wrapper->callbackInterface);
-    delete wrapper;
 
     LOGD("JamesDspWrapper::dtor: memory freed");
 }
@@ -404,7 +392,7 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JNIEnv *env, jobject obj, jlong self, jshortArray inputObj, jshortArray outputObj, jint offset, jint size)
 {
-    DECLARE_DSP_V
+    DECLARE_AUDIO_DSP
     if(!normalizeProcessRange(env, inputObj, outputObj, offset, size))
         return;
 
@@ -417,7 +405,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JN
         env->ReleaseShortArrayElements(inputObj, input, JNI_ABORT);
         return;
     }
-    dsp->processInt16Multiplexd(dsp, input + offset, output, size / 2);
+    if(dsp)dsp->processInt16Multiplexd(dsp, input + offset, output, size / 2);
+    else std::memmove(output,input+offset,static_cast<size_t>(size)*sizeof(int16_t));
     env->ReleaseShortArrayElements(inputObj, input, JNI_ABORT);
     env->ReleaseShortArrayElements(outputObj, output, 0);
 }
@@ -426,7 +415,7 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt32(JNIEnv *env, jobject obj, jlong self, jintArray inputObj, jintArray outputObj, jint offset, jint size)
 {
-    DECLARE_DSP_V
+    DECLARE_AUDIO_DSP
     if(!normalizeProcessRange(env, inputObj, outputObj, offset, size))
         return;
 
@@ -439,7 +428,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt32(JN
         env->ReleaseIntArrayElements(inputObj, input, JNI_ABORT);
         return;
     }
-    dsp->processInt32Multiplexd(dsp, input + offset, output, size / 2);
+    if(dsp)dsp->processInt32Multiplexd(dsp, input + offset, output, size / 2);
+    else std::memmove(output,input+offset,static_cast<size_t>(size)*sizeof(int32_t));
     env->ReleaseIntArrayElements(inputObj, input, JNI_ABORT);
     env->ReleaseIntArrayElements(outputObj, output, 0);
 }
@@ -451,7 +441,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt24Pac
     /* We need to use jbooleanArray (= unsigned 8-bit) instead of jbyteArray (= signed 8-bit) here! */
 
     // Return inputObj if DECLARE failed
-    DECLARE_DSP(inputObj)
+    DECLARE_AUDIO_DSP
+    if(!dsp)return inputObj;
 
     if(inputObj == nullptr)
         return nullptr;
@@ -486,7 +477,8 @@ JNIEXPORT jintArray JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt8U24(JNIEnv *env, jobject obj, jlong self, jintArray inputObj)
 {
     // Return inputObj if DECLARE failed
-    DECLARE_DSP(inputObj)
+    DECLARE_AUDIO_DSP
+    if(!dsp)return inputObj;
 
     if(inputObj == nullptr)
         return nullptr;
@@ -520,7 +512,7 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JNIEnv *env, jobject obj, jlong self, jfloatArray inputObj, jfloatArray outputObj, jint offset, jint size)
 {
-    DECLARE_DSP_V
+    DECLARE_AUDIO_DSP
     if(!normalizeProcessRange(env, inputObj, outputObj, offset, size))
         return;
 
@@ -534,7 +526,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
         return;
     }
 
-    dsp->processFloatMultiplexd(dsp, input + offset, output, size / 2);
+    if(dsp)dsp->processFloatMultiplexd(dsp, input + offset, output, size / 2);
+    else std::memmove(output,input+offset,static_cast<size_t>(size)*sizeof(float));
 
     env->ReleaseFloatArrayElements(inputObj, input, JNI_ABORT);
     env->ReleaseFloatArrayElements(outputObj, output, 0);
@@ -628,6 +621,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setVdc(JNIEnv *
             DDCDisable(dsp);
             jobject callback = env->NewLocalRef(wrapper->callbackInterface);
             const jmethodID onError = wrapper->callbackOnVdcParseError;
+            wrapperLease.reset();
             if(callback != nullptr)
             {
                 env->CallVoidMethod(callback, onError);
@@ -914,6 +908,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
     jobject callback = env->NewLocalRef(wrapper->callbackInterface);
     const jmethodID onExec = wrapper->callbackOnLiveprogExec;
     const jmethodID onResult = wrapper->callbackOnLiveprogResult;
+    wrapperLease.reset();
     jstring errorStringJni = callback == nullptr || errorString == nullptr ? nullptr : env->NewStringUTF(errorString);
     if(callback != nullptr && !env->ExceptionCheck())
     {
@@ -1014,6 +1009,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_drainLiveprogOu
     if(!batch.count)return batch.dropped;
     jobject callback=env->NewLocalRef(wrapper->callbackInterface);
     const jmethodID onOutput=wrapper->callbackOnLiveprogOutput;
+    wrapperLease.reset();
     if(callback==nullptr)return batch.dropped;
     for(size_t i=0;i<batch.count && !env->ExceptionCheck();++i)
     {

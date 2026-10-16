@@ -55,12 +55,16 @@ public:
         T* get() const noexcept{return record_?record_->engine.get():nullptr;}
         void reset(){record_.reset();}
     };
-    Handle insert(std::unique_ptr<T> value) {
+    Handle insert(std::unique_ptr<T>&& value) {
         if(!value)return 0;
         std::lock_guard<std::mutex> lock(mutex_);
         if(next_>static_cast<Handle>(INT64_MAX))return 0;
         Handle id=next_++;
-        records_.emplace(id,std::make_unique<Record>(std::move(value)));
+        // Allocate/map an empty record before transferring caller ownership.
+        // Failure or an exhausted identity space leaves the caller's value intact.
+        auto record=std::make_unique<Record>(nullptr);
+        auto inserted=records_.emplace(id,std::move(record));
+        inserted.first->second->engine=std::move(value);
         return id;
     }
     // Audio passes nonblocking=true: exactly one registry try_lock attempt.
