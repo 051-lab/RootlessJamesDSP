@@ -34,6 +34,8 @@ add_library( # Sets the name of the library.
 
 target_compile_options(jamesdsp PRIVATE -O2)
 target_compile_definitions(jamesdsp PRIVATE CUSTOM_CMD=1)
+# Core Android logging must not depend on the selected EEL stdout route.
+target_compile_options(jamesdsp PRIVATE -include android/log.h)
 if(JDSP_ANDROID_TEST_PROBES)
     target_compile_definitions(jamesdsp-wrapper PRIVATE JDSP_ANDROID_TEST_PROBES=1)
 endif()
