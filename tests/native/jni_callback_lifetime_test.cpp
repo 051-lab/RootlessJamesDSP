@@ -100,7 +100,7 @@ int main(int argc,char** argv){
     functions.NewLocalRef=local;functions.DeleteLocalRef=deleteLocal;functions.DeleteGlobalRef=deleteGlobal;
     functions.GetShortArrayElements=shorts;functions.ReleaseShortArrayElements=releaseShorts;
     functions.GetIntArrayElements=ints;functions.ReleaseIntArrayElements=releaseInts;
-    functions.NewStringUTF=newString;functions.GetArrayLength=arrayLength;functions.GetHostArrayElements=floats;functions.ReleaseHostArrayElements=releaseFloats;
+    functions.NewStringUTF=newString;functions.GetArrayLength=arrayLength;functions.GetFloatArrayElements=floats;functions.ReleaseFloatArrayElements=releaseFloats;
     functions.CallVoidMethodV=notify;functions.ExceptionCheck=noException;
     JNIEnv env{&functions};
     if(argc>1 && std::string(argv[1])=="alloc"){
