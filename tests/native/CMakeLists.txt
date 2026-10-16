@@ -71,3 +71,5 @@ add_test(NAME android_jni_stdout COMMAND android_jni_callbacks stdout)
 add_test(NAME android_jni_stdout_threads COMMAND android_jni_callbacks threads)
 
 add_test(NAME android_jni_handle_close_drain COMMAND android_jni_callbacks handles)
+
+add_test(NAME android_jni_alloc_recreate COMMAND android_jni_callbacks alloc)

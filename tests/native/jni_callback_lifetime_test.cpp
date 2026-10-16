@@ -45,6 +45,15 @@ static void releaseText(JNIEnv*,jstring,const char*){}
 static jobject local(JNIEnv*,jobject object){++locals;return object;}
 static void deleteLocal(JNIEnv*,jobject){--locals;}
 static void deleteGlobal(JNIEnv*,jobject){--globals;}
+static jobject global(JNIEnv*,jobject object){++globals;return object;}
+static jclass objectClass(JNIEnv*,jobject){++locals;return reinterpret_cast<jclass>(5);}
+static jmethodID methodId(JNIEnv*,jclass,const char* name,const char*){
+    if(!std::strcmp(name,"onLiveprogExec"))return reinterpret_cast<jmethodID>(1);
+    if(!std::strcmp(name,"onLiveprogResult"))return reinterpret_cast<jmethodID>(2);
+    if(!std::strcmp(name,"onVdcParseError"))return reinterpret_cast<jmethodID>(3);
+    if(!std::strcmp(name,"onLiveprogOutput"))return reinterpret_cast<jmethodID>(4);
+    return nullptr;
+}
 static jboolean noException(JNIEnv*){return pending;}
 static void notify(JNIEnv* env,jobject,jmethodID method,va_list arguments) {
     if(stdoutMode){
@@ -86,6 +95,7 @@ int main(int argc,char** argv){
     closeResult=argc>1 && std::string(argv[1])=="result";
     vdc=argc>1 && std::string(argv[1])=="vdc";
     JNINativeInterface functions{};
+    functions.NewGlobalRef=global;functions.GetObjectClass=objectClass;functions.GetMethodID=methodId;
     functions.GetStringUTFChars=text;functions.ReleaseStringUTFChars=releaseText;
     functions.NewLocalRef=local;functions.DeleteLocalRef=deleteLocal;functions.DeleteGlobalRef=deleteGlobal;
     functions.GetShortArrayElements=shorts;functions.ReleaseShortArrayElements=releaseShorts;
@@ -93,6 +103,20 @@ int main(int argc,char** argv){
     functions.NewStringUTF=newString;functions.GetArrayLength=arrayLength;functions.GetHostArrayElements=floats;functions.ReleaseHostArrayElements=releaseFloats;
     functions.CallVoidMethodV=notify;functions.ExceptionCheck=noException;
     JNIEnv env{&functions};
+    if(argc>1 && std::string(argv[1])=="alloc"){
+        globals=0;
+        auto first=Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(&env,nullptr,reinterpret_cast<jobject>(1));
+        CHECK(first>0 && globals==1 && locals==0);
+        CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_isHandleValid(&env,nullptr,first));
+        Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(&env,nullptr,first);
+        CHECK(globals==0 && !Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_isHandleValid(&env,nullptr,first));
+        auto second=Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(&env,nullptr,reinterpret_cast<jobject>(1));
+        CHECK(second>first && globals==1 && locals==0);
+        Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(&env,nullptr,first);
+        CHECK(globals==1 && Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_isHandleValid(&env,nullptr,second));
+        Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(&env,nullptr,second);
+        CHECK(globals==0);return 0;
+    }
     retainGlobalMemory();
     auto* wrapper=new JamesDspWrapper{};
     auto* dsp=static_cast<JamesDSPLib*>(std::calloc(1,sizeof(JamesDSPLib)));
