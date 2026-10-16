@@ -1,4 +1,5 @@
 #include "AndroidDspSession.h"
+#include "SessionHandles.h"
 
 #include <atomic>
 #include <cmath>
@@ -112,5 +113,18 @@ int main() {
     first->finishClose(); first.reset(); second.reset();
     auto recreated=AndroidDspSession::create(22050,64);CHECK(recreated);
     recreated->beginClose();recreated->finishClose();
+    SessionHandles<AndroidDspSession> handles;
+    auto identity=handles.insert(AndroidDspSession::create(48000,64));CHECK(identity);
+    auto caller=handles.acquire(identity,true);CHECK(caller);
+    auto retired=handles.remove(identity);CHECK(retired);
+    CHECK(!handles.acquire(identity,true));
+    retired.get()->beginClose();
+    CHECK(!caller->tryProcess(PcmFormat::F32,input,bypass,64));
+    CHECK(std::memcmp(input,bypass,sizeof(input))==0);
+    caller.reset();retired.drain();retired.get()->finishClose();retired.reset();
+    auto newIdentity=handles.insert(AndroidDspSession::create(48000,64));
+    CHECK(newIdentity && newIdentity!=identity);
+    CHECK(!handles.acquire(identity,false));
+    auto finalSession=handles.remove(newIdentity);finalSession.drain();finalSession.reset();
     std::puts("owned session real-core gain, close, bypass, recreation PASS");
 }
