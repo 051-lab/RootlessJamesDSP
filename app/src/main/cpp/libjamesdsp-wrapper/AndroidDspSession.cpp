@@ -84,6 +84,19 @@ void AndroidDspSession::ControlAccess::reset() noexcept {
     owner_->admission_.leave();owner_=nullptr;lock_.unlock();
 }
 AndroidDspSession::ControlAccess AndroidDspSession::control(){return ControlAccess(*this);}
+AndroidDspSession::PreparationAccess::PreparationAccess(AndroidDspSession& session):lock_(session.control_) {
+    if(session.admission_.isClosed()){lock_.unlock();return;}
+    owner_=&session;
+}
+AndroidDspSession::PreparationAccess::PreparationAccess(PreparationAccess&& other) noexcept:
+    owner_(std::exchange(other.owner_,nullptr)),lock_(std::move(other.lock_)){}
+AndroidDspSession::PreparationAccess::~PreparationAccess(){reset();}
+LiveProgRuntime* AndroidDspSession::PreparationAccess::runtime() const noexcept{return owner_?owner_->runtime_:nullptr;}
+void AndroidDspSession::PreparationAccess::reset() noexcept {
+    if(!owner_)return;
+    owner_=nullptr;lock_.unlock();
+}
+AndroidDspSession::PreparationAccess AndroidDspSession::preparation(){return PreparationAccess(*this);}
 bool AndroidDspSession::withControl(const std::function<void(dspsys*,LiveProgRuntime*)>& operation) {
     auto access=control();
     if(!access)return false;

@@ -13,6 +13,8 @@ add_library( # Sets the name of the library.
         )
 
 
+target_compile_features(jamesdsp-wrapper PRIVATE cxx_std_17)
+
 find_library( # Sets the name of the path variable.
         log-lib
 

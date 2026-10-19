@@ -30,6 +30,24 @@ public:
         void reset() noexcept;
     };
     ControlAccess control();
+    // Thread-affine prepare/discard scope. Serializes control and close, but
+    // deliberately does not enter audio/engine admission. Only runtime
+    // preparation and candidate cleanup are allowed through this scope.
+    class PreparationAccess {
+        friend class AndroidDspSession;
+        explicit PreparationAccess(AndroidDspSession&);
+        AndroidDspSession* owner_=nullptr;
+        std::unique_lock<std::mutex> lock_;
+    public:
+        PreparationAccess(const PreparationAccess&)=delete;
+        PreparationAccess& operator=(const PreparationAccess&)=delete;
+        PreparationAccess(PreparationAccess&&) noexcept;
+        ~PreparationAccess();
+        explicit operator bool() const noexcept{return owner_!=nullptr;}
+        LiveProgRuntime* runtime() const noexcept;
+        void reset() noexcept;
+    };
+    PreparationAccess preparation();
     static std::unique_ptr<AndroidDspSession> create(float rate, size_t capacity);
     ~AndroidDspSession();
     bool tryProcess(PcmFormat, const void* input, void* output, size_t frames);

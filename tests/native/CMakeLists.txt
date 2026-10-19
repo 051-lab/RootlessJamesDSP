@@ -78,3 +78,13 @@ add_test(NAME android_jni_shared_runtime COMMAND android_jni_callbacks runtime)
 set_tests_properties(android_jni_shared_runtime android_jni_handle_close_drain PROPERTIES TIMEOUT 60)
 
 set_tests_properties(android_jni_close_exec android_jni_close_result android_jni_exception android_jni_vdc_close android_jni_stdout android_jni_stdout_threads android_jni_alloc_recreate PROPERTIES TIMEOUT 60)
+
+add_executable(android_preparation android_preparation_test.cpp "${wrapper}/AndroidDspSession.cpp" "${wrapper}/DspGlobalMemory.cpp")
+target_include_directories(android_preparation PRIVATE "${wrapper}")
+target_link_libraries(android_preparation PRIVATE jdsp_core_baseline)
+add_test(NAME android_preparation COMMAND android_preparation)
+set_tests_properties(android_preparation PROPERTIES TIMEOUT 60)
+
+add_executable(android_jni_text liveprog_jni_text_test.cpp "${wrapper}/LiveprogJni.cpp")
+target_include_directories(android_jni_text PRIVATE "${wrapper}" "${CMAKE_CURRENT_BINARY_DIR}/android-jni")
+add_test(NAME android_jni_text COMMAND android_jni_text)
