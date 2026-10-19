@@ -1,5 +1,6 @@
 #include "AndroidDspSession.h"
 #include "DspGlobalMemory.h"
+#include "LiveprogCandidates.h"
 #include <cmath>
 #include <climits>
 #include <cstdint>
@@ -42,6 +43,8 @@ std::unique_ptr<AndroidDspSession> AndroidDspSession::create(float rate, size_t 
     session->runtime_=LiveProgRuntimeCreate(1,&format);
     if(!session->runtime_ || JamesDSPAttachLiveprogRuntime(dsp,session->runtime_)!=LIVEPROG_RUNTIME_OK)
         return nullptr;
+    session->candidates_.reset(new(std::nothrow) LiveprogCandidates(session->runtime_));
+    if(!session->candidates_)return nullptr;
     return session;
 }
 AndroidDspSession::~AndroidDspSession() { finishClose(); }
@@ -63,10 +66,16 @@ bool AndroidDspSession::tryProcess(PcmFormat format,const void* input,void* outp
     }
     return true;
 }
-AndroidDspSession::ControlAccess::ControlAccess(AndroidDspSession& session):lock_(session.control_) {
-    while(!session.admission_.tryEnter()) {
-        if(session.admission_.isClosed()){lock_.unlock();return;}
-        std::this_thread::yield();
+AndroidDspSession::ControlAccess::ControlAccess(AndroidDspSession& session,bool nonblocking):lock_(session.control_,std::defer_lock) {
+    if(nonblocking) {
+        if(!lock_.try_lock())return;
+        if(!session.admission_.tryEnter()){lock_.unlock();return;}
+    } else {
+        lock_.lock();
+        while(!session.admission_.tryEnter()) {
+            if(session.admission_.isClosed()){lock_.unlock();return;}
+            std::this_thread::yield();
+        }
     }
     if(LiveProgEngineControlEnter(session.dsp_)!=LIVEPROG_RUNTIME_OK) {
         session.admission_.leave();lock_.unlock();return;
@@ -78,12 +87,14 @@ AndroidDspSession::ControlAccess::ControlAccess(ControlAccess&& other) noexcept:
 AndroidDspSession::ControlAccess::~ControlAccess(){reset();}
 dspsys* AndroidDspSession::ControlAccess::dsp() const noexcept{return owner_?owner_->dsp_:nullptr;}
 LiveProgRuntime* AndroidDspSession::ControlAccess::runtime() const noexcept{return owner_?owner_->runtime_:nullptr;}
+LiveprogCandidates* AndroidDspSession::ControlAccess::candidates() const noexcept{return owner_?owner_->candidates_.get():nullptr;}
 void AndroidDspSession::ControlAccess::reset() noexcept {
     if(!owner_)return;
     LiveProgEngineControlLeave(owner_->dsp_);
     owner_->admission_.leave();owner_=nullptr;lock_.unlock();
 }
 AndroidDspSession::ControlAccess AndroidDspSession::control(){return ControlAccess(*this);}
+AndroidDspSession::ControlAccess AndroidDspSession::tryControl(){return ControlAccess(*this,true);}
 AndroidDspSession::PreparationAccess::PreparationAccess(AndroidDspSession& session):lock_(session.control_) {
     if(session.admission_.isClosed()){lock_.unlock();return;}
     owner_=&session;
@@ -92,6 +103,7 @@ AndroidDspSession::PreparationAccess::PreparationAccess(PreparationAccess&& othe
     owner_(std::exchange(other.owner_,nullptr)),lock_(std::move(other.lock_)){}
 AndroidDspSession::PreparationAccess::~PreparationAccess(){reset();}
 LiveProgRuntime* AndroidDspSession::PreparationAccess::runtime() const noexcept{return owner_?owner_->runtime_:nullptr;}
+LiveprogCandidates* AndroidDspSession::PreparationAccess::candidates() const noexcept{return owner_?owner_->candidates_.get():nullptr;}
 void AndroidDspSession::PreparationAccess::reset() noexcept {
     if(!owner_)return;
     owner_=nullptr;lock_.unlock();
@@ -107,6 +119,7 @@ void AndroidDspSession::finishClose() {
     beginClose();
     std::lock_guard<std::mutex> lock(control_);
     admission_.finishClose();
+    candidates_.reset(); // Discard all unpublished candidates while runtime/globals still live.
     if(dsp_) {
         JamesDSPFree(dsp_);
         std::free(dsp_); dsp_=nullptr;

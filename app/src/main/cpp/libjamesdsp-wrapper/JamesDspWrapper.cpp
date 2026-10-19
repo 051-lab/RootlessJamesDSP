@@ -15,6 +15,8 @@
 
 #include "JamesDspWrapper.h"
 #include "DspGlobalMemory.h"
+#include "LiveprogCandidates.h"
+#include "LiveprogJni.h"
 #include "JArrayList.h"
 #include "EelVmVariable.h"
 
@@ -977,6 +979,118 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_drainLiveprogOu
     }
     env->DeleteLocalRef(callback);
     return batch.dropped;
+}
+
+
+// JNI candidate operations use session-owned IDs. No Java construction or
+// listener invocation occurs while holding session admission or registry leases.
+static void throwLiveprogException(JNIEnv* env,const char* klass,const char* message) {
+    if(env->ExceptionCheck())return;
+    jclass type=env->FindClass(klass);
+    if(type){env->ThrowNew(type,message);env->DeleteLocalRef(type);}
+}
+static LiveProgRuntimeResult discardNativeLiveprogCandidate(jlong self,uint64_t candidate) noexcept {
+    try {
+        auto wrapper=wrapperRegistry.acquire(static_cast<uint64_t>(self),false);
+        if(!wrapper)return LIVEPROG_RUNTIME_INVALID;
+        auto preparation=wrapper->session->preparation();
+        if(!preparation)return LIVEPROG_RUNTIME_CLOSED;
+        return preparation.candidates()->discard(candidate);
+    } catch(...) {return LIVEPROG_RUNTIME_FAILED;}
+}
+static jobject makeLiveprogPrepared(JNIEnv* env,const LiveprogPreparedCandidate& result) {
+    jstring message=liveprogNewString(env,result.diagnostic.message);
+    if(!message) {
+        throwLiveprogException(env,"java/lang/IllegalStateException","Invalid UTF-8 in native LiveProg diagnostic");
+        return nullptr;
+    }
+    jclass type=env->FindClass("me/timschneeberger/rootlessjamesdsp/interop/liveprog/LiveprogNativePrepared");
+    if(!type){env->DeleteLocalRef(message);return nullptr;}
+    jmethodID constructor=env->GetMethodID(type,"<init>","(JJIIIIJJLjava/lang/String;)V");
+    jobject object=nullptr;
+    if(constructor && !env->ExceptionCheck())object=env->NewObject(type,constructor,
+        static_cast<jlong>(result.handle),static_cast<jlong>(result.generation),
+        static_cast<jint>(result.status),static_cast<jint>(result.diagnostic.loadResult),
+        static_cast<jint>(result.diagnostic.kind),static_cast<jint>(result.diagnostic.section),
+        static_cast<jlong>(result.diagnostic.sourceLine),static_cast<jlong>(result.diagnostic.sectionLine),message);
+    env->DeleteLocalRef(type);env->DeleteLocalRef(message);
+    return object;
+}
+extern "C" JNIEXPORT jobject JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_prepareLiveprogCandidate(
+    JNIEnv* env,jobject,jlong self,jbyteArray input) {
+    uint64_t unpublished=0;
+    try {
+        std::string source;
+        const auto text=liveprogReadSource(env,input,source);
+        if(text==LiveprogTextStatus::JniException)return nullptr;
+        LiveprogPreparedCandidate result;
+        if(text!=LiveprogTextStatus::Ok) {
+            result.status=LIVEPROG_RUNTIME_REJECTED;
+            result.diagnostic.kind=LIVEPROG_DIAGNOSTIC_INVALID_ARGUMENT;
+            result.diagnostic.loadResult=LIVEPROG_LOAD_INVALID_ARGUMENT;
+            std::snprintf(result.diagnostic.message,sizeof(result.diagnostic.message),"%s",
+                text==LiveprogTextStatus::EmbeddedNul?"Embedded NUL in LiveProg source":
+                text==LiveprogTextStatus::NullInput?"Null LiveProg source":"Invalid UTF-8 in LiveProg source");
+        } else {
+            auto wrapper=wrapperRegistry.acquire(static_cast<uint64_t>(self),false);
+            if(wrapper) {
+                auto preparation=wrapper->session->preparation();
+                if(!preparation)result.status=LIVEPROG_RUNTIME_CLOSED;
+                else {
+                    StdoutScope stdoutScope(wrapper.get());
+                    result=preparation.candidates()->prepare(source);
+                }
+            }
+        }
+        unpublished=result.handle;
+        jobject object=makeLiveprogPrepared(env,result);
+        if(!object || env->ExceptionCheck()) {
+            if(unpublished)discardNativeLiveprogCandidate(self,unpublished);
+            if(object)env->DeleteLocalRef(object);
+            return nullptr;
+        }
+        return object;
+    } catch(const std::bad_alloc&) {
+        if(unpublished)discardNativeLiveprogCandidate(self,unpublished);
+        throwLiveprogException(env,"java/lang/OutOfMemoryError","LiveProg preparation allocation failed");
+    } catch(...) {
+        if(unpublished)discardNativeLiveprogCandidate(self,unpublished);
+        throwLiveprogException(env,"java/lang/IllegalStateException","LiveProg preparation failed");
+    }
+    return nullptr;
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_publishLiveprogCandidate(
+    JNIEnv* env,jobject,jlong self,jlong candidate,jboolean enabled) {
+    try {
+        DECLARE_WRAPPER(LIVEPROG_RUNTIME_INVALID)
+        auto control=wrapper->session->tryControl();
+        if(!control)return LIVEPROG_RUNTIME_BUSY;
+        auto* runtime=control.runtime();
+        LiveProgRuntimeInfo info{};
+        auto result=LiveProgRuntimeGetInfo(runtime,&info);
+        if(result!=LIVEPROG_RUNTIME_OK)return result;
+        // Publication and configured enable each may advance revision. No other
+        // session control or host audio can enter between these operations.
+        if(info.revision>=UINT64_MAX-1)return LIVEPROG_RUNTIME_REJECTED;
+        result=control.candidates()->publish(static_cast<uint64_t>(candidate));
+        if(result!=LIVEPROG_RUNTIME_OK)return result;
+        result=LiveProgRuntimeSetEnabled(runtime,0,enabled && !wrapper->liveprogFrozen);
+        if(result==LIVEPROG_RUNTIME_OK)wrapper->liveprogEnabled=enabled;
+        LiveProgRuntimeReclaim(runtime,nullptr);
+        return result;
+    } catch(const std::bad_alloc&) {
+        throwLiveprogException(env,"java/lang/OutOfMemoryError","LiveProg publication allocation failed");
+    } catch(...) {
+        throwLiveprogException(env,"java/lang/IllegalStateException","LiveProg publication failed");
+    }
+    return LIVEPROG_RUNTIME_FAILED;
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_discardLiveprogCandidate(
+    JNIEnv*,jobject,jlong self,jlong candidate) {
+    return discardNativeLiveprogCandidate(self,static_cast<uint64_t>(candidate));
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *)

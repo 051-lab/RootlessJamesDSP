@@ -217,4 +217,5 @@ int main(int argc,char** argv){
     else CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(&env,nullptr,handle,true,reinterpret_cast<jstring>(2),reinterpret_cast<jstring>(const_cast<char*>(source))));
     CHECK(notifications==((throwExec || vdc)?1:2) && globals==0 && locals==0);
     std::puts("JNI control callbacks may close engine after native commit PASS");
+    return 0;
 }

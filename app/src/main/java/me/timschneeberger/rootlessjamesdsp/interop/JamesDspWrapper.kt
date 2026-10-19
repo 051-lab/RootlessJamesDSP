@@ -1,6 +1,7 @@
 package me.timschneeberger.rootlessjamesdsp.interop
 
 import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogNativePrepared
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 
 typealias JamesDspHandle = Long
@@ -12,6 +13,11 @@ object JamesDspWrapper {
     external fun isHandleValid(self: JamesDspHandle): Boolean
     // Serialized control worker only; returns dropped stdout messages.
     external fun drainLiveprogOutput(self: JamesDspHandle): Long
+
+    // Serialized LiveProg control worker. IDs remain owned until publish OK or discard.
+    external fun prepareLiveprogCandidate(self: JamesDspHandle, source: ByteArray): LiveprogNativePrepared
+    external fun publishLiveprogCandidate(self: JamesDspHandle, candidate: Long, enabled: Boolean): Int
+    external fun discardLiveprogCandidate(self: JamesDspHandle, candidate: Long): Int
 
     // Benchmarking
     external fun getBenchmarkSize(): Int
