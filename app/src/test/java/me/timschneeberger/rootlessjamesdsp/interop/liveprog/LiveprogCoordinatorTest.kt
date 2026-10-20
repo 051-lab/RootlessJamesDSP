@@ -136,6 +136,134 @@ class LiveprogCoordinatorTest {
         }
     }
 
+    @Test fun busyPreparationRetriesWithoutPublishingAnInvalidCandidate() {
+        var attempt = 0
+        val native = object : TestNative() {
+            override fun prepare(source: ByteArray) = if (attempt++ == 0)
+                LiveprogPrepared(runtimeCode = 0) else LiveprogPrepared(7, 19)
+            override fun publish(candidate: Long, enabled: Boolean): LiveprogPublish {
+                check(candidate == 7L) { "Unprepared candidate published" }
+                return LiveprogPublish.PUBLISHED
+            }
+        }
+        withResult(native) { assertEquals(LiveprogTerminal.PUBLISHED, it.terminal); assertEquals(1, it.runtimeCode) }
+    }
+
+    @Test fun failedPreparationPreservesDiagnosticAndHashOfSubmittedBytes() {
+        val native = object : TestNative() {
+            override fun prepare(source: ByteArray) = LiveprogPrepared(0, 17, -5,
+                LiveprogDiagnostic(-1, 6, 4, 9, 2, "unexpected token"))
+        }
+        withResult(native) {
+            assertEquals(LiveprogTerminal.FAILED, it.terminal)
+            assertEquals(-5, it.runtimeCode)
+            assertEquals(17L, it.generation)
+            assertEquals(LiveprogDiagnostic(-1, 6, 4, 9, 2, "unexpected token"), it.diagnostic)
+            assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", it.sourceHash)
+        }
+    }
+
+    @Test fun stalePublicationIsSupersededAndDiscardsItsCandidate() {
+        var discarded = 0L
+        val native = object : TestNative() {
+            override fun prepare(source: ByteArray) = LiveprogPrepared(13, 21)
+            override fun publish(candidate: Long, enabled: Boolean) = LiveprogPublish.STALE
+            override fun discard(candidate: Long) { discarded = candidate }
+        }
+        withResult(native) {
+            assertEquals(LiveprogTerminal.SUPERSEDED, it.terminal)
+            assertEquals(-3, it.runtimeCode)
+            assertEquals(13L, discarded)
+        }
+    }
+
+    @Test fun closedNativePreparationCancelsWithoutPublishing() {
+        val native = object : TestNative() {
+            override fun prepare(source: ByteArray) = LiveprogPrepared(runtimeCode = -2)
+        }
+        withResult(native) { assertEquals(LiveprogTerminal.CANCELLED, it.terminal); assertEquals(-2, it.runtimeCode) }
+    }
+
+    @Test fun cleanupFailureStillDeliversTerminalAndAllowsNextRequest() {
+        var candidate = 0L
+        val native = object : TestNative() {
+            override fun prepare(source: ByteArray) = LiveprogPrepared(++candidate, 1)
+            override fun publish(candidate: Long, enabled: Boolean) =
+                if (candidate == 1L) LiveprogPublish.STALE else LiveprogPublish.PUBLISHED
+            override fun discard(candidate: Long) { throw IllegalStateException("cleanup failed") }
+        }
+        val results = LinkedBlockingQueue<LiveprogResult>()
+        val coordinator = LiveprogCoordinator(native, results::add)
+        try {
+            val first = coordinator.submit(byteArrayOf(1), "first", true)
+            val failed = results.poll(5, TimeUnit.SECONDS) ?: error("Missing cleanup terminal")
+            assertEquals(first, failed.requestId)
+            assertEquals(LiveprogTerminal.SUPERSEDED, failed.terminal)
+            assertEquals("cleanup failed", failed.failure)
+            val second = coordinator.submit(byteArrayOf(2), "second", true)
+            val published = results.poll(5, TimeUnit.SECONDS) ?: error("Worker stranded later request")
+            assertEquals(second, published.requestId)
+            assertEquals(LiveprogTerminal.PUBLISHED, published.terminal)
+            coordinator.close()
+            assertTrue(results.isEmpty())
+        } finally { coordinator.close() }
+    }
+
+    @Test fun nativeAdapterDeliversOwnedFailurePayloadThroughCoordinator() {
+        val calls = object : TestCalls() {
+            override fun prepare(handle: Long, source: ByteArray) =
+                LiveprogNativePrepared(0, 31, -5, -1, 6, 4, 12, 3, "native diagnostic")
+        }
+        withResult(LiveprogNativeAdapter(123, calls)) {
+            assertEquals(LiveprogTerminal.FAILED, it.terminal)
+            assertEquals(-5, it.runtimeCode)
+            assertEquals(31L, it.generation)
+            assertEquals(LiveprogDiagnostic(-1, 6, 4, 12, 3, "native diagnostic"), it.diagnostic)
+        }
+    }
+
+    @Test fun nativeAdapterPreservesPublicationCodesAndAcceptsAlreadyRetiredCleanup() {
+        var code = 0
+        val calls = object : TestCalls() {
+            override fun publish(handle: Long, candidate: Long, enabled: Boolean) = code
+            override fun discard(handle: Long, candidate: Long) = code
+        }
+        val adapter = LiveprogNativeAdapter(123, calls)
+        for ((native, expected) in listOf(1 to LiveprogPublish.PUBLISHED, 0 to LiveprogPublish.BUSY,
+            -1 to LiveprogPublish.INVALID, -2 to LiveprogPublish.CLOSED, -3 to LiveprogPublish.STALE,
+            -4 to LiveprogPublish.REJECTED, -5 to LiveprogPublish.FAILED)) {
+            code = native
+            assertEquals(expected, adapter.publish(17, true))
+        }
+        for (retired in listOf(1, -1, -2)) { code = retired; adapter.discard(17) }
+        code = -5
+        assertThrows(IllegalStateException::class.java) { adapter.discard(17) }
+        adapter.close()
+        assertThrows(IllegalStateException::class.java) { adapter.publish(17, true) }
+        assertThrows(IllegalStateException::class.java) { adapter.prepare(byteArrayOf(1)) }
+    }
+
+    private abstract class TestCalls : LiveprogCandidateCalls {
+        override fun prepare(handle: Long, source: ByteArray): LiveprogNativePrepared = error("Unexpected prepare")
+        override fun publish(handle: Long, candidate: Long, enabled: Boolean): Int = error("Unexpected publish")
+        override fun discard(handle: Long, candidate: Long): Int = error("Unexpected discard")
+    }
+
+    private fun withResult(native: LiveprogNative, check: (LiveprogResult) -> Unit) {
+        val results = LinkedBlockingQueue<LiveprogResult>()
+        val coordinator = LiveprogCoordinator(native, results::add)
+        try {
+            coordinator.submit("abc".toByteArray(), "source.eel", true)
+            check(results.poll(5, TimeUnit.SECONDS) ?: error("Missing terminal"))
+        } finally { coordinator.close() }
+    }
+
+    private abstract class TestNative : LiveprogNative {
+        override fun publish(candidate: Long, enabled: Boolean): LiveprogPublish = error("Must not publish")
+        override fun discard(candidate: Long) = Unit
+        override fun close() = Unit
+    }
+
     // Native compilation is the external boundary. The coordinator and its worker are real.
     private class HeldNative(@Volatile var busy: Boolean = false) : LiveprogNative {
         val publishing = CountDownLatch(1)
