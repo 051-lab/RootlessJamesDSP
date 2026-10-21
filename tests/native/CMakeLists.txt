@@ -128,3 +128,10 @@ target_compile_options(android_jni_initial_parameters PRIVATE -ffunction-section
 target_link_options(android_jni_initial_parameters PRIVATE -Wl,--gc-sections)
 target_link_libraries(android_jni_initial_parameters PRIVATE jdsp_android_stdout)
 add_test(NAME android_jni_initial_parameters COMMAND android_jni_initial_parameters)
+
+add_executable(android_jni_two_engine_stdout jni_two_engine_stdout_test.cpp "${wrapper}/LiveprogJni.cpp" "${wrapper}/DspGlobalMemory.cpp" "${wrapper}/AndroidDspSession.cpp" "${wrapper}/LiveprogCandidates.cpp")
+target_include_directories(android_jni_two_engine_stdout PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/android-jni" "${CMAKE_CURRENT_LIST_DIR}/host_android" "${wrapper}/../libcrashlytics-connector")
+target_compile_options(android_jni_two_engine_stdout PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(android_jni_two_engine_stdout PRIVATE -Wl,--gc-sections)
+target_link_libraries(android_jni_two_engine_stdout PRIVATE jdsp_android_stdout Threads::Threads)
+add_test(NAME android_jni_two_engine_stdout COMMAND android_jni_two_engine_stdout)

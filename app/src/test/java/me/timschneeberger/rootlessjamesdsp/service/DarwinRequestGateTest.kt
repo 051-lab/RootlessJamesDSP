@@ -123,5 +123,81 @@ class DarwinRequestGateTest {
         assertTrue(gate.isCurrent(latest))
     }
 
+    @Test fun closeRejectsLateRequestsPublicationAndRestore() {
+        val active = Config("active", true)
+        val late = Config("late", true)
+        val gate = DarwinRequestGate(active)
+        gate.close()
+        assertFalse(gate.request(late))
+        assertFalse(gate.isCurrent(active)); assertFalse(gate.isCurrent(late))
+        assertFalse(gate.restoreIfCurrent(late, active))
+        assertFalse(gate.runIfCurrent(active) { error("Closed publication") })
+        assertFalse(gate.runIfCurrent(late) { error("Reopened publication") })
+        gate.close()
+        assertFalse(gate.request(active))
+    }
+
+    @Test fun closeDoesNotLetLateRequestClearPendingOwnership() {
+        val active = Config("active", true)
+        val gate = DarwinRequestGate(active)
+        val pending = java.util.concurrent.atomic.AtomicReference(active)
+        gate.close()
+        org.junit.Assert.assertNull(gate.request(Config("late", true)) { pending.getAndSet(null) })
+        assertEquals(active, pending.get())
+    }
+
+    @Test(timeout = 15000) fun closeWaitsForAdmittedPublisherBeforeFinalPendingDrain() {
+        val active = Config("active", true)
+        val gate = DarwinRequestGate(active)
+        val pending = java.util.concurrent.atomic.AtomicReference<Config?>()
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        val closing = CountDownLatch(1)
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            val publication = executor.submit<Boolean> {
+                gate.runIfCurrent(active) {
+                    entered.countDown(); check(release.await(5, TimeUnit.SECONDS)); pending.set(active)
+                }
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val shutdown = executor.submit<Config?> {
+                closing.countDown(); gate.close(); pending.getAndSet(null)
+            }
+            assertTrue(closing.await(5, TimeUnit.SECONDS))
+            org.junit.Assert.assertThrows(java.util.concurrent.TimeoutException::class.java) {
+                shutdown.get(100, TimeUnit.MILLISECONDS)
+            }
+            release.countDown()
+            assertTrue(publication.get(5, TimeUnit.SECONDS))
+            assertEquals(active, shutdown.get(5, TimeUnit.SECONDS))
+            org.junit.Assert.assertNull(pending.get())
+            assertFalse(gate.runIfCurrent(active) { pending.set(active) })
+        } finally { release.countDown(); executor.shutdownNow(); assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS)) }
+    }
+
+    @Test fun replacementRetiresTransferredPendingBeforeReturningOutsideGateLock() {
+        val old = Config("old", true); val latest = Config("latest", true)
+        val gate = DarwinRequestGate(old)
+        var pending: Config? = old
+        val events = mutableListOf<String>()
+        assertTrue(gate.replaceRequest(latest,
+            takePending = { events.add("taken"); pending.also { pending = null } },
+            dispose = {
+                assertFalse(Thread.holdsLock(gate.lock))
+                assertEquals(old, it); events.add("retired")
+            }))
+        org.junit.Assert.assertNull(pending)
+        assertEquals(listOf("taken", "retired"), events)
+        assertTrue(gate.isCurrent(latest))
+    }
+
+    @Test fun closedReplacementCannotTakePendingOwnership() {
+        val gate = DarwinRequestGate(Config("old", true))
+        gate.close()
+        assertFalse(gate.replaceRequest<Config>(Config("late", true),
+            takePending = { error("Closed gate must leave pending owner intact") },
+            dispose = { error("No ownership was transferred") }))
+    }
+
     private data class Config(val name: String, val enabled: Boolean)
 }

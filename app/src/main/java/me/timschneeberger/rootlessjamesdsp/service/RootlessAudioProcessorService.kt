@@ -270,6 +270,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     override fun onDestroy() {
         isServiceDisposing = true
+        // Drain publication admission before stopping producers and taking the final pending update.
+        darwinRequests.close()
 
         // Stop recording before releasing any native engine used by the worker.
         // If a device refuses to unblock audio I/O, leave native state alive rather
@@ -862,10 +864,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
-        stopRecording()
-        isProcessorDisposing = false
-        recreateRecorderRequested = false
-        startRecording()
+        if (!restartAfterProducerStopped(stop = ::stopRecording, restart = {
+            isProcessorDisposing = false
+            recreateRecorderRequested = false
+            startRecording()
+        })) Timber.e("Recorder restart skipped; old producer has not stopped")
     }
 
     private fun buildAudioTrack(encoding: Int, sampleRate: Int, bufferSizeBytes: Int): AudioTrack {
@@ -958,9 +961,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     }
 
     private fun prepareDarwinUpdate(config: DarwinConfig) {
-        darwinRequests.request(config) { pendingDarwinUpdate.getAndSet(null) }?.engine?.let { stale ->
-            applicationScope.launch(Dispatchers.IO) { stale.close() }
-        }
+        if (!darwinRequests.replaceRequest(config,
+            takePending = { pendingDarwinUpdate.getAndSet(null) },
+            dispose = { it.engine?.close() })) return
+        if (!darwinRequests.isCurrent(config)) return
         applicationScope.launch(Dispatchers.IO) {
             val update = try {
                 buildDarwinUpdate(config, processingSampleRate, processingBufferFrames)
