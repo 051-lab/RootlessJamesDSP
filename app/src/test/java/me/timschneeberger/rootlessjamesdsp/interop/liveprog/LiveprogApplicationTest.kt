@@ -68,4 +68,36 @@ class LiveprogApplicationTest {
         } finally { worker.close() }
     }
 
+    @Test fun snapshotReturnsImmediatelyAndObservesEarlierQueuedSource() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        var published = false
+        val native = object : LiveprogNative {
+            override val engineGeneration = 21L
+            override fun prepare(source: ByteArray): LiveprogPrepared {
+                entered.countDown(); check(release.await(5, TimeUnit.SECONDS)); return LiveprogPrepared(1, 1)
+            }
+            override fun publish(candidate: Long, enabled: Boolean): LiveprogPublish {
+                published = true; return LiveprogPublish.PUBLISHED
+            }
+            override fun discard(candidate: Long) {}
+            override fun control(operation: LiveprogControlOperation, name: String?, value: Float): LiveprogControlOutcome {
+                check(published); check(operation == LiveprogControlOperation.VARIABLES)
+                return LiveprogControlOutcome(1, variables = listOf(LiveprogVariable("derived", 1.5f)))
+            }
+            override fun close() {}
+        }
+        val worker = LiveprogCoordinator(native, {})
+        try {
+            worker.submit("@sample\nspl0=0;".toByteArray(), "/source.eel", true)
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val snapshot = LiveprogApplication(worker).requestVariables()
+            assertFalse(snapshot.isDone)
+            release.countDown()
+            val result = snapshot.get(5, TimeUnit.SECONDS)
+            assertEquals(LiveprogControlStatus.SNAPSHOT, result.status)
+            assertEquals(listOf(LiveprogVariable("derived", 1.5f)), result.variables)
+        } finally { release.countDown(); worker.close() }
+    }
+
 }

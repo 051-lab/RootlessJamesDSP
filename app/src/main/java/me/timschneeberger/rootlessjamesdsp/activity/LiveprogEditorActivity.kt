@@ -31,7 +31,6 @@ import me.timschneeberger.rootlessjamesdsp.editor.plugin.SourcePositionListener
 import me.timschneeberger.rootlessjamesdsp.editor.plugin.UndoRedoManager
 import me.timschneeberger.rootlessjamesdsp.editor.syntax.EelLanguage
 import me.timschneeberger.rootlessjamesdsp.editor.widget.SymbolInputView
-import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogEditorState
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogSubmission
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCompletion
@@ -164,54 +163,8 @@ class LiveprogEditorActivity : BaseActivity() {
                 }
                 codeView.reHighlightErrors()
             }
-            ProcessorMessage.Type.LiveprogResult -> {
-                codeView.removeAllErrorLines()
-
-                val ret = intent.getIntExtra(ProcessorMessage.Param.LiveprogResultCode.name, 1)
-                // Handle compiler error
-                if(ret <= 0)
-                {
-                    var msg = JamesDspWrapper.eelErrorCodeToString(ret)
-                    val msgDetail = intent.getStringExtra(ProcessorMessage.Param.LiveprogErrorMessage.name)
-
-                    // Mark line in editor red
-                    val result = """\b(\d+):""".toRegex().find(msgDetail ?: "")
-                    val matchRange = result?.range
-                    val message = msgDetail?.removeRange(matchRange?.start ?: 0, (matchRange?.endInclusive ?: -1) + 1)
-
-                    var relativeLine = result?.groups?.get(1)?.value?.toIntOrNull() ?: -1
-
-                    // Calculate actual line number
-                    val initLine = parser.findAnnotationLine("@init")
-                    val sliderLine = parser.findAnnotationLine("@slider")
-                    val blockLine = parser.findAnnotationLine("@block")
-                    val sampleLine = parser.findAnnotationLine("@sample")
-                    val sectionLine = when (ret) {
-                        -1 -> initLine
-                        -3 -> sampleLine
-                        -4 -> sliderLine
-                        -5 -> blockLine
-                        else -> -1
-                    }
-                    relativeLine = if (relativeLine >= 0 && sectionLine >= 0)
-                        relativeLine + sectionLine
-                    else
-                        -1
-
-                    if(msgDetail?.isNotBlank() == true) {
-                        msg += if(relativeLine >= 0)
-                            "; Line $relativeLine: $message"
-                        else
-                            "; $msgDetail"
-                    }
-
-                    if(relativeLine >= 0)
-                        codeView.addErrorLine(relativeLine, ContextCompat.getColor(this, R.color.monokia_pro_error))
-                    codeView.reHighlightErrors()
-
-                    showLiveprogError(msg)
-                }
-            }
+            // Legacy results have no document identity or original source location. The main
+            // activity retains generic legacy error reporting; editor state only accepts typed events.
             else -> {}
         }
     }

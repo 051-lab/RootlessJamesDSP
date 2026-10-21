@@ -21,6 +21,8 @@ class LiveprogApplication(private val worker: LiveprogCoordinator) {
             false
         }
 
+    fun requestVariables() = worker.requestVariables()
+
     fun updateParameter(name: String, value: Float, reloadSavedFile: () -> Unit) =
         worker.setParameter(name, value).thenApply { result ->
             if (result.status == LiveprogControlStatus.RELOAD_REQUIRED) reloadSavedFile()

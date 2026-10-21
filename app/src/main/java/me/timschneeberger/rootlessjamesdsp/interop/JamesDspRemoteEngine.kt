@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.AudioEffectHidden
 import me.timschneeberger.rootlessjamesdsp.MainApplication
-import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AudioEffectExtensions.getParameterInt
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AudioEffectExtensions.setParameter
@@ -337,7 +336,11 @@ class JamesDspRemoteEngine(
     override fun supportsCustomCrossfeed(): Boolean { return false }
 
     // EEL VM utilities (unavailable)
-    override fun enumerateEelVariables(): ArrayList<EelVmVariable> { return arrayListOf() }
+    override fun requestEelVariables() = java.util.concurrent.CompletableFuture.completedFuture(
+        me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogControlResult(
+            0, me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogControlOperation.VARIABLES,
+            me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogControlStatus.REJECTED,
+            failure = "Remote engine does not support variable snapshots"))
     override fun manipulateEelVariable(name: String, value: Float): Boolean { return false }
     override fun freezeLiveprogExecution(freeze: Boolean) {}
 

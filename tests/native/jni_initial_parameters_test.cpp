@@ -40,6 +40,41 @@ int main() {
     };
     CHECK(observe("gain")==.5f&&observe("derived")==1.f);
     name[0]='g';value=.5f;
+    // Init-derived edits require a saved-source reload; rejected live mutation must not apply.
+    const std::string original=source;
+    auto enabledState=[&](bool expected) {
+        auto current=wrapperRegistry.acquire(handle,false);
+        CHECK(current->session->withControl([&](dspsys*,LiveProgRuntime* runtime){
+            LiveProgSlotInfo info{};CHECK(LiveProgRuntimeGetSlotInfo(runtime,0,&info)==LIVEPROG_RUNTIME_OK);
+            CHECK(bool(info.enabled)==expected);
+        }));
+    };
+    for(bool intendedEnabled : {false,true}) {
+        source=original;input.data=source.data();input.length=static_cast<jsize>(source.size());
+        names.length=values.length=1;
+        auto baseline=prepare();CHECK(baseline.candidate>0);
+        CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_publishLiveprogCandidate(
+            &env,nullptr,handle,baseline.candidate,intendedEnabled)==LIVEPROG_RUNTIME_OK);
+        CHECK(executeLiveprogControl(handle,2,"",1.f).code==LIVEPROG_RUNTIME_OK);
+        auto update=executeLiveprogControl(handle,3,"gain",.75f);
+        CHECK(update.code==LIVEPROG_RUNTIME_OK&&update.parameter==LIVEPROG_PARAMETER_RELOAD_REQUIRED);
+        CHECK(observe("gain")==.5f&&observe("derived")==1.f);
+        source="gain:.5<0,1>Gain\r\n@init\r\ngain=.75; derived=gain*2;\r\n@sample\r\nspl0*=derived; spl1*=derived;";
+        input.data=source.data();input.length=static_cast<jsize>(source.size());
+        names.length=values.length=0; // Saved initializer wins; no implicit metadata seed.
+        auto replacement=prepare();CHECK(replacement.candidate>0);
+        CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_publishLiveprogCandidate(
+            &env,nullptr,handle,replacement.candidate,intendedEnabled)==LIVEPROG_RUNTIME_OK);
+        CHECK(observe("gain")==.75f&&observe("derived")==1.5f);
+        enabledState(false); // Publishing while frozen must not resume processing.
+        CHECK(executeLiveprogControl(handle,2,"",0.f).code==LIVEPROG_RUNTIME_OK);
+        enabledState(intendedEnabled); // Unfreeze must retain explicit enable/disable intent.
+    }
+    source=original;input.data=source.data();input.length=static_cast<jsize>(source.size());
+    names.length=values.length=1;
+    auto restored=prepare();CHECK(restored.candidate>0);
+    CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_publishLiveprogCandidate(
+        &env,nullptr,handle,restored.candidate,true)==LIVEPROG_RUNTIME_OK);
     input.length=0;auto empty=prepare();CHECK(!empty.candidate&&empty.runtimeCode<0);input.length=static_cast<jsize>(source.size());
     values.length=0;CHECK(prepare().runtimeCode==LIVEPROG_RUNTIME_REJECTED);values.length=1;
     key.length=0;CHECK(prepare().runtimeCode<0);key.length=4;

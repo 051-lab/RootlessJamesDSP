@@ -2,7 +2,6 @@ package me.timschneeberger.rootlessjamesdsp.interop
 
 import android.content.Context
 import android.content.Intent
-import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCoordinator
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogControlStatus
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
@@ -244,10 +243,7 @@ class JamesDspLocalEngine(
     override fun supportsCustomCrossfeed(): Boolean { return true }
 
     // EEL VM utilities
-    override fun enumerateEelVariables(): ArrayList<EelVmVariable>
-    {
-        return withHandle(arrayListOf(), JamesDspWrapper::enumerateEelVariables)
-    }
+    override fun requestEelVariables() = liveprogApplication.requestVariables()
 
     override fun manipulateEelVariable(name: String, value: Float): Boolean
     {

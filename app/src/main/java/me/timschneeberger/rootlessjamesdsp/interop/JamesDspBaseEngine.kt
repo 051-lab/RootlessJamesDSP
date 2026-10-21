@@ -12,7 +12,6 @@ import kotlinx.coroutines.sync.withLock
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.dsp.DarwinFilterPackage
 import me.timschneeberger.rootlessjamesdsp.dsp.DarwinOversampling
-import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.loadLiveprogFile
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBandList
@@ -530,7 +529,8 @@ abstract class JamesDspBaseEngine(
     abstract fun supportsCustomCrossfeed(): Boolean
 
     // EEL VM utilities
-    abstract fun enumerateEelVariables(): ArrayList<EelVmVariable>
+    abstract fun requestEelVariables(): java.util.concurrent.CompletableFuture<
+        me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogControlResult>
     abstract fun manipulateEelVariable(name: String, value: Float): Boolean
     abstract fun freezeLiveprogExecution(freeze: Boolean)
 
