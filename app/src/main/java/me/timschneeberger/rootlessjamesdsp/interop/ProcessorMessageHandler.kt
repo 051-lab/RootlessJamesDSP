@@ -3,6 +3,8 @@ package me.timschneeberger.rootlessjamesdsp.interop
 import android.content.Context
 import android.content.Intent
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogSubmission
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCompletion
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import org.koin.core.component.KoinComponent
@@ -22,6 +24,16 @@ class ProcessorMessageHandler : JamesDspWrapper.JamesDspCallbacks, KoinComponent
             intent.putExtra(k.name, v)
         }
         context.sendLocalBroadcast(intent)
+    }
+
+    override fun onLiveprogStarted(submission: LiveprogSubmission) {
+        broadcastProcessorMessage(ProcessorMessage.Type.LiveprogStarted,
+            mapOf(ProcessorMessage.Param.LiveprogEvent to submission))
+    }
+
+    override fun onLiveprogCompleted(completion: LiveprogCompletion) {
+        broadcastProcessorMessage(ProcessorMessage.Type.LiveprogCompleted,
+            mapOf(ProcessorMessage.Param.LiveprogEvent to completion))
     }
 
     override fun onLiveprogOutput(message: String) {

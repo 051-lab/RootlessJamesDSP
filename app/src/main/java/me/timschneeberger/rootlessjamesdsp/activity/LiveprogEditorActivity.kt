@@ -32,6 +32,10 @@ import me.timschneeberger.rootlessjamesdsp.editor.plugin.UndoRedoManager
 import me.timschneeberger.rootlessjamesdsp.editor.syntax.EelLanguage
 import me.timschneeberger.rootlessjamesdsp.editor.widget.SymbolInputView
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogEditorState
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogSubmission
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCompletion
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogTerminal
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
@@ -61,6 +65,7 @@ class LiveprogEditorActivity : BaseActivity() {
     private lateinit var undoRedoManager: UndoRedoManager
 
     private val parser = EelParser()
+    private val documentState = LiveprogEditorState()
     private var isDirty = false
         set(value) {
             field = value
@@ -131,12 +136,34 @@ class LiveprogEditorActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
+        documentState.invalidate()
         unregisterLocalReceiver(processorMessageReceiver)
         super.onDestroy()
     }
 
+    @Suppress("DEPRECATION") // Local, same-process broadcasts contain owned metadata only.
     private fun handleProcessorMessage(intent: Intent) {
         when (ProcessorMessage.Type.fromInt(intent.getIntExtra(ProcessorMessage.TYPE, 0))) {
+            ProcessorMessage.Type.LiveprogStarted -> {
+                (intent.getSerializableExtra(ProcessorMessage.Param.LiveprogEvent.name) as? LiveprogSubmission)
+                    ?.let(documentState::started)
+            }
+            ProcessorMessage.Type.LiveprogCompleted -> {
+                val completion = intent.getSerializableExtra(ProcessorMessage.Param.LiveprogEvent.name) as? LiveprogCompletion
+                    ?: return
+                val feedback = documentState.complete(completion) ?: return
+                codeView.removeAllErrorLines()
+                if (feedback.terminal == LiveprogTerminal.FAILED) {
+                    feedback.lineNumber?.let {
+                        codeView.addErrorLine(it, ContextCompat.getColor(this, R.color.monokia_pro_error))
+                    }
+                    val message = feedback.diagnostic.message.ifBlank {
+                        feedback.failure ?: getString(R.string.message_liveprog_compile_fail)
+                    }
+                    showLiveprogError(message)
+                }
+                codeView.reHighlightErrors()
+            }
             ProcessorMessage.Type.LiveprogResult -> {
                 codeView.removeAllErrorLines()
 
@@ -182,7 +209,15 @@ class LiveprogEditorActivity : BaseActivity() {
                         codeView.addErrorLine(relativeLine, ContextCompat.getColor(this, R.color.monokia_pro_error))
                     codeView.reHighlightErrors()
 
-                    Snackbar.make(findViewById(android.R.id.content), msg, Snackbar.LENGTH_LONG)
+                    showLiveprogError(msg)
+                }
+            }
+            else -> {}
+        }
+    }
+
+    private fun showLiveprogError(message: String) {
+        Snackbar.make(findViewById(android.R.id.content), message, Snackbar.LENGTH_LONG)
                         .apply {
                             setAction(getString(R.string.close)) {}
                             setTextMaxLines(5)
@@ -191,13 +226,10 @@ class LiveprogEditorActivity : BaseActivity() {
                             setActionTextColor(resolveColorAttribute(com.google.android.material.R.attr.colorError))
                             show()
                         }
-                }
-            }
-            else -> {}
-        }
     }
 
     private fun load(path: String) {
+        documentState.invalidate()
         parser.load(path)
         val content = parser.contents
         if(content == null) {
@@ -236,6 +268,8 @@ class LiveprogEditorActivity : BaseActivity() {
 
         val path = parser.path
         path ?: return
+        documentState.bind(path, codeView.text.toString().toByteArray(Charsets.UTF_8))
+        val documentToken = documentState.beginRun()
 
         @Suppress("DEPRECATION")
         val liveprog = getSharedPreferences(Constants.PREF_LIVEPROG, Context.MODE_MULTI_PROCESS)
@@ -262,10 +296,12 @@ class LiveprogEditorActivity : BaseActivity() {
             this.showAlert(R.string.editor_engine_down_title, R.string.editor_engine_down)
         }
         else {
-            toast(getString(R.string.editor_script_launched), false)
+            toast(getString(R.string.editor_script_requested), false)
         }
 
-        sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_RELOAD_LIVEPROG))
+        sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_RELOAD_LIVEPROG).apply {
+            putExtra(Constants.EXTRA_LIVEPROG_DOCUMENT_TOKEN, documentToken)
+        })
     }
 
     private fun configCodeView() {
@@ -312,6 +348,7 @@ class LiveprogEditorActivity : BaseActivity() {
         codeView.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(charSequence: CharSequence, i: Int, i1: Int, i2: Int) {}
             override fun onTextChanged(charSequence: CharSequence, i: Int, i1: Int, i2: Int) {
+                documentState.invalidate()
                 isDirty = true
             }
             override fun afterTextChanged(editable: Editable) {}

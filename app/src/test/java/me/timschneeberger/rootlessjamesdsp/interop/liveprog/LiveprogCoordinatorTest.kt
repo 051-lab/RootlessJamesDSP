@@ -7,6 +7,32 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 class LiveprogCoordinatorTest {
+    @Test fun documentBindingIsAnnouncedBeforeTerminalAndPreservedExactly() {
+        val events = LinkedBlockingQueue<String>()
+        val native = HeldNative()
+        val coordinator = LiveprogCoordinator(native,
+            { events.add("terminal:${it.documentToken}:${it.requestId}") }, {},
+            { events.add("started:${it.documentToken}:${it.requestId}") })
+        try {
+            val id = coordinator.submit("@sample\nspl0=0;".toByteArray(), "/gain.eel", true, "document-α")
+            assertEquals("started:document-α:$id", events.poll(5, TimeUnit.SECONDS))
+            assertTrue(native.preparing.await(5, TimeUnit.SECONDS))
+            native.release.countDown()
+            assertEquals("terminal:document-α:$id", events.poll(5, TimeUnit.SECONDS))
+        } finally { native.release.countDown(); coordinator.close() }
+    }
+
+    @Test fun startedListenerFailureDoesNotStrandCandidateOrTerminal() {
+        val results = LinkedBlockingQueue<LiveprogResult>()
+        val native = HeldNative()
+        val coordinator = LiveprogCoordinator(native, results::add, {}, { error("View closed") })
+        try {
+            coordinator.submit(byteArrayOf(1), "gain", true, "document")
+            native.release.countDown()
+            assertEquals(LiveprogTerminal.PUBLISHED, results.poll(5, TimeUnit.SECONDS)?.terminal)
+        } finally { native.release.countDown(); coordinator.close() }
+    }
+
     @Test fun submittedBytesAreOwnedUntilPublication() {
         val native = HeldNative()
         val results = LinkedBlockingQueue<LiveprogResult>()

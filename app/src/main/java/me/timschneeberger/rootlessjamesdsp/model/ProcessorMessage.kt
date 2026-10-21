@@ -7,7 +7,9 @@ package me.timschneeberger.rootlessjamesdsp.model
          LiveprogOutput(2),
          LiveprogExec(3),
          LiveprogResult(4),
-         ConvolverParseError(5);
+         ConvolverParseError(5),
+         LiveprogStarted(6),
+         LiveprogCompleted(7);
 
          companion object {
              fun fromInt(value: Int) = values().first { it.value == value }
@@ -20,7 +22,8 @@ package me.timschneeberger.rootlessjamesdsp.model
          LiveprogResultCode(2),
          LiveprogErrorMessage(3),
          LiveprogStdout(4),
-         ConvolverErrorCode(5);
+         ConvolverErrorCode(5),
+         LiveprogEvent(6);
 
          companion object {
              fun fromInt(value: Int) = values().first { it.value == value }

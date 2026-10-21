@@ -9,7 +9,7 @@ enum class LiveprogPublish(val runtimeCode: Int) {
 data class LiveprogDiagnostic(
     val loadCode: Int = 0, val kind: Int = 0, val section: Int = 0,
     val sourceLine: Long = 0, val sectionLine: Long = 0, val message: String = ""
-)
+) : java.io.Serializable
 data class LiveprogPrepared(
     val candidate: Long = 0, val runtimeRevision: Long = 0, val runtimeCode: Int = 1,
     val diagnostic: LiveprogDiagnostic = LiveprogDiagnostic()
@@ -25,10 +25,13 @@ class LiveprogResult(
     val diagnostic: LiveprogDiagnostic = LiveprogDiagnostic(),
     val failure: String? = null,
     val runtimeRevision: Long? = null,
-    val sourceHash: String = liveprogSourceHash(source)
+    val sourceHash: String = liveprogSourceHash(source),
+    val documentToken: String? = null
 ) {
     private val bytes = source.copyOf()
     val source: ByteArray get() = bytes.copyOf()
+    fun submission() = LiveprogSubmission(requestId, generation, path, sourceHash, documentToken)
+    fun completion() = LiveprogCompletion(submission(), terminal, diagnostic, failure)
 
 }
 
@@ -72,3 +75,13 @@ class LiveprogControlResult(
     val variables: List<LiveprogVariable> = java.util.Collections.unmodifiableList(ArrayList(variables))
 }
 data class LiveprogOutputStatus(val dropped: Long = 0, val failure: String? = null, val generation: Long = 0)
+
+/** Owned metadata only; no script bytes cross the UI message boundary. */
+data class LiveprogSubmission(
+    val requestId: Long, val generation: Long, val path: String,
+    val sourceHash: String, val documentToken: String?
+) : java.io.Serializable
+data class LiveprogCompletion(
+    val submission: LiveprogSubmission, val terminal: LiveprogTerminal,
+    val diagnostic: LiveprogDiagnostic, val failure: String?
+) : java.io.Serializable

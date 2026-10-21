@@ -8,11 +8,12 @@ import java.util.concurrent.CompletableFuture
 class LiveprogCoordinator(
     private val native: LiveprogNative,
     private val listener: (LiveprogResult) -> Unit,
-    private val outputListener: (LiveprogOutputStatus) -> Unit
+    private val outputListener: (LiveprogOutputStatus) -> Unit,
+    private val startedListener: (LiveprogSubmission) -> Unit = {}
 ) : AutoCloseable {
     constructor(native: LiveprogNative, listener: (LiveprogResult) -> Unit) : this(native, listener, {})
     private sealed interface Work
-    private data class Request(val id: Long, val source: ByteArray, val path: String, val enabled: Boolean) : Work {
+    private data class Request(val id: Long, val source: ByteArray, val path: String, val enabled: Boolean, val documentToken: String?) : Work {
         val sourceHash = liveprogSourceHash(source)
     }
     private data class Command(val id: Long, val operation: LiveprogControlOperation, val name: String?,
@@ -47,8 +48,8 @@ class LiveprogCoordinator(
     private var latestSource = 0L
     private val worker = Thread(::run, "JDSP LiveProg control").apply { isDaemon = true; start() }
 
-    fun submit(source: ByteArray, path: String, enabled: Boolean): Long = synchronized(lock) {
-        val request = Request(nextId(), source.copyOf(), path, enabled)
+    fun submit(source: ByteArray, path: String, enabled: Boolean, documentToken: String? = null): Long = synchronized(lock) {
+        val request = Request(nextId(), source.copyOf(), path, enabled, documentToken)
         latestSource = request.id
         pending.addLast(request)
         lock.notifyAll()
@@ -145,6 +146,11 @@ class LiveprogCoordinator(
     }
 
     private fun process(request: Request) {
+        // This event and the terminal are ordered on control, outside queue/native locks.
+        try {
+            startedListener(LiveprogSubmission(request.id, engineGeneration, request.path,
+                request.sourceHash, request.documentToken))
+        } catch (_: Exception) { /* A retired view cannot strand accepted work. */ }
         var candidate: Long? = null
         var runtimeRevision: Long? = null
         var runtimeCode: Int? = null
@@ -206,7 +212,7 @@ class LiveprogCoordinator(
             }
         }
         val result = LiveprogResult(request.id, engineGeneration, request.path, request.source,
-            terminal, runtimeCode, diagnostic, failure, runtimeRevision, request.sourceHash)
+            terminal, runtimeCode, diagnostic, failure, runtimeRevision, request.sourceHash, request.documentToken)
         // Neither the submission lock nor any native control scope is held here.
         try { listener(result) } catch (_: Exception) { /* A listener cannot strand later requests. */ }
     }

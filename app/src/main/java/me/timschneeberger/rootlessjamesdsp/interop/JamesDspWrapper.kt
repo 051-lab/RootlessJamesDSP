@@ -5,6 +5,8 @@ import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogNativePrepar
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogNativeAdapter
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCandidateCalls
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogNativeControl
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogSubmission
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCompletion
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 
 typealias JamesDspHandle = Long
@@ -80,6 +82,8 @@ object JamesDspWrapper {
     // Callbacks
     interface JamesDspCallbacks
     {
+        fun onLiveprogStarted(submission: LiveprogSubmission) {}
+        fun onLiveprogCompleted(completion: LiveprogCompletion) {}
         fun onLiveprogOutput(message: String)
         fun onLiveprogExec(id: String)
         fun onLiveprogResult(resultCode: Int, id: String, errorMessage: String?)

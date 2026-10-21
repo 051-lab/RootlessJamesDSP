@@ -46,6 +46,8 @@ import me.timschneeberger.rootlessjamesdsp.fragment.FileLibraryDialogFragment
 import me.timschneeberger.rootlessjamesdsp.fragment.LibraryLoadErrorFragment
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspRemoteEngine
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCompletion
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogTerminal
 import me.timschneeberger.rootlessjamesdsp.interop.PreferenceCache
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.model.preset.Preset
@@ -650,6 +652,12 @@ class MainActivity : BaseActivity() {
                 }
                 ProcessorMessage.Type.LiveprogOutput -> {}
                 ProcessorMessage.Type.LiveprogExec -> {}
+                ProcessorMessage.Type.LiveprogCompleted -> {
+                    @Suppress("DEPRECATION")
+                    val completion = intent.getSerializableExtra(ProcessorMessage.Param.LiveprogEvent.name) as? LiveprogCompletion
+                    if (completion?.terminal == LiveprogTerminal.FAILED)
+                        makeSnackbar(getString(R.string.message_liveprog_compile_fail)).show()
+                }
                 ProcessorMessage.Type.LiveprogResult -> {
                     val ret = intent.getIntExtra(ProcessorMessage.Param.LiveprogResultCode.name, 1)
                     if(ret <= 0)

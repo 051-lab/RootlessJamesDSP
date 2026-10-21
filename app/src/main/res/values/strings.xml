@@ -592,6 +592,7 @@
     <string name="editor_engine_down">Cannot run script because JamesDSP is disabled. Please turn on JamesDSP to execute scripts.</string>
     <string name="editor_save_prompt_title">Save changes?</string>
     <string name="editor_save_prompt">The current script has unsaved changes. Do you want to save your changes or discard them?</string>
+    <string name="editor_script_requested">Script execution requested</string>
     <string name="editor_script_launched">Script launched</string>
     <string name="editor_cannot_undo">Nothing to undo.</string>
     <string name="editor_cannot_redo">Nothing to redo.</string>

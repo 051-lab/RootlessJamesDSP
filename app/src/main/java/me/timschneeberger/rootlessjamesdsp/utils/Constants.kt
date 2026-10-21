@@ -58,6 +58,7 @@ object Constants {
     const val EXTRA_DARWIN_HEADROOM = BuildConfig.APPLICATION_ID + ".extra.service.DARWIN_HEADROOM"
     const val EXTRA_DARWIN_FIR_LATENCY_MS = BuildConfig.APPLICATION_ID + ".extra.service.DARWIN_FIR_LATENCY_MS"
     const val EXTRA_PROCESSING_BYPASSED = BuildConfig.APPLICATION_ID + ".extra.service.PROCESSING_BYPASSED"
+    const val EXTRA_LIVEPROG_DOCUMENT_TOKEN = BuildConfig.APPLICATION_ID + ".extra.service.LIVEPROG_DOCUMENT_TOKEN"
     const val EXTRA_LIVEPROG_PARAMETER_NAME = BuildConfig.APPLICATION_ID + ".extra.service.LIVEPROG_PARAMETER_NAME"
     const val EXTRA_LIVEPROG_PARAMETER_VALUE = BuildConfig.APPLICATION_ID + ".extra.service.LIVEPROG_PARAMETER_VALUE"
 }
