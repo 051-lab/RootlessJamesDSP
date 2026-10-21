@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCoordinator
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogControlStatus
+import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import timber.log.Timber
@@ -29,6 +31,8 @@ class JamesDspLocalEngine(
             throw error
         }
     }
+
+    private val liveprogApplication = LiveprogApplication(liveprogControl)
 
     private inline fun <T> withHandle(fallback: T, block: (JamesDspHandle) -> T): T =
         synchronized(this) { if (handle == 0L) fallback else block(handle) }
@@ -223,6 +227,14 @@ class JamesDspLocalEngine(
         return withHandle(false) { JamesDspWrapper.setGraphicEq(it, enable, bands) }
     }
 
+    override fun setLiveprog(enable: Boolean, path: String, documentToken: String?): Boolean =
+        liveprogApplication.load(enable,
+            FileLibraryPreference.createFullPathCompat(context, path),
+            documentToken)
+
+    fun updateLiveprogParameter(name: String, value: Float) =
+        liveprogApplication.updateParameter(name, value) { reloadLiveprog() }
+
     override fun setLiveprogInternal(enable: Boolean, name: String, script: String): Boolean {
         return withHandle(false) { JamesDspWrapper.setLiveprog(it, enable, name, script) }
     }
@@ -239,11 +251,23 @@ class JamesDspLocalEngine(
 
     override fun manipulateEelVariable(name: String, value: Float): Boolean
     {
-        return withHandle(false) { JamesDspWrapper.manipulateEelVariable(it, name, value) }
+        return try {
+            updateLiveprogParameter(name, value).thenAccept {
+                if (it.status != LiveprogControlStatus.APPLIED &&
+                    it.status != LiveprogControlStatus.RELOAD_REQUIRED)
+                    Timber.w("LiveProg parameter update: ${it.status}")
+            }
+            true // Legacy adapter reports queue acceptance only.
+        } catch (_: IllegalStateException) { false }
     }
 
     override fun freezeLiveprogExecution(freeze: Boolean)
     {
-        withHandle(Unit) { JamesDspWrapper.freezeLiveprogExecution(it, freeze) }
+        try {
+            liveprogControl.setFrozen(freeze).thenAccept {
+                if (it.status != LiveprogControlStatus.APPLIED)
+                    Timber.w("LiveProg freeze update: ${it.status}")
+            }
+        } catch (_: IllegalStateException) { Timber.w("LiveProg freeze rejected after close") }
     }
 }

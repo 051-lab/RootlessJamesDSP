@@ -1,5 +1,6 @@
 package me.timschneeberger.rootlessjamesdsp.service
 
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogControlStatus
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.NotificationManager
@@ -353,14 +354,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     }
                     if (!darwinChanged) engine.syncWithPreferences()
                 }
-                ACTION_SERVICE_RELOAD_LIVEPROG -> engine.syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG))
+                ACTION_SERVICE_RELOAD_LIVEPROG -> engine.reloadLiveprog(
+                    intent.getStringExtra(Constants.EXTRA_LIVEPROG_DOCUMENT_TOKEN))
                 ACTION_SERVICE_UPDATE_LIVEPROG_PARAMETER -> {
                     val name = intent.getStringExtra(Constants.EXTRA_LIVEPROG_PARAMETER_NAME)
                     val value = intent.getFloatExtra(Constants.EXTRA_LIVEPROG_PARAMETER_VALUE, Float.NaN)
-                    if (name.isNullOrBlank() || !value.isFinite() ||
-                        !engine.manipulateEelVariable(name, value)
-                    ) {
-                        engine.syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG))
+                    if (!name.isNullOrBlank() && value.isFinite()) {
+                        try {
+                            engine.updateLiveprogParameter(name, value).whenComplete { result, error ->
+                                if (error != null) Timber.w(error, "LiveProg parameter update failed")
+                                else if (result.status != LiveprogControlStatus.APPLIED &&
+                                    result.status != LiveprogControlStatus.RELOAD_REQUIRED)
+                                    Timber.w("LiveProg parameter update: ${result.status}")
+                            }
+                        } catch (_: IllegalStateException) { Timber.w("LiveProg parameter update rejected after close") }
                     }
                 }
                 ACTION_SERVICE_HARD_REBOOT_CORE -> restartRecording()

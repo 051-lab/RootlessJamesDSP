@@ -55,9 +55,17 @@ abstract class JamesDspBaseEngine(
     }
 
     open fun syncWithPreferences(forceUpdateNamespaces: Array<String>? = null) {
+        launchPreferenceSync(forceUpdateNamespaces, null)
+    }
+
+    fun reloadLiveprog(documentToken: String? = null) {
+        launchPreferenceSync(arrayOf(Constants.PREF_LIVEPROG), documentToken)
+    }
+
+    private fun launchPreferenceSync(forceUpdateNamespaces: Array<String>?, documentToken: String?) {
         syncScope.launch {
             try {
-                syncWithPreferencesAsync(forceUpdateNamespaces)
+                syncWithPreferencesAsync(forceUpdateNamespaces, documentToken)
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
@@ -76,7 +84,7 @@ abstract class JamesDspBaseEngine(
         })
     }
 
-    private suspend fun syncWithPreferencesAsync(forceUpdateNamespaces: Array<String>? = null) {
+    private suspend fun syncWithPreferencesAsync(forceUpdateNamespaces: Array<String>? = null, documentToken: String? = null) {
         Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces?.joinToString(";") { it })
 
         syncMutex.withLock {
@@ -185,7 +193,7 @@ abstract class JamesDspBaseEngine(
                     Constants.PREF_CROSSFEED -> setCrossfeed(crossfeedEnabled, crossfeedMode)
                     Constants.PREF_TUBE -> setVacuumTube(tubeEnabled && !externalDarwinHarmonics, tubeDrive)
                     Constants.PREF_DDC -> setVdc(ddcEnabled, ddcFile)
-                    Constants.PREF_LIVEPROG -> setLiveprog(liveProgEnabled, liveprogFile)
+                    Constants.PREF_LIVEPROG -> setLiveprog(liveProgEnabled, liveprogFile, documentToken)
                     SHARED_CONVOLVER -> if (darwinEnabled && !externalDarwinConvolver)
                         setDarwinFilter(
                             darwinFile,
@@ -463,7 +471,7 @@ abstract class JamesDspBaseEngine(
         return 0.0
     }
 
-    fun setLiveprog(enable: Boolean, path: String): Boolean
+    open fun setLiveprog(enable: Boolean, path: String, documentToken: String? = null): Boolean
     {
         val fullPath = FileLibraryPreference.createFullPathCompat(context, path)
 
@@ -476,7 +484,7 @@ abstract class JamesDspBaseEngine(
                     contents = source
                     parse()
                 }
-                // Runtime host overrides replace this legacy initialization in the next adoption step.
+                // Legacy remote/plugin transport; the local engine overrides this with exact-byte worker requests.
                 val initializedSource = parser.properties.fold(source) { script, property ->
                     property.manipulateProperty(script) ?: script
                 }
