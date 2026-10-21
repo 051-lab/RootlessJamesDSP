@@ -13,7 +13,8 @@ class LiveprogCoordinator(
 ) : AutoCloseable {
     constructor(native: LiveprogNative, listener: (LiveprogResult) -> Unit) : this(native, listener, {})
     private sealed interface Work
-    private data class Request(val id: Long, val source: ByteArray, val path: String, val enabled: Boolean, val documentToken: String?) : Work {
+    private class Request(val id: Long, val source: ByteArray, val path: String, val enabled: Boolean, val documentToken: String?, initial: List<LiveprogInitialParameter>) : Work {
+        val initialParameters: List<LiveprogInitialParameter> = java.util.Collections.unmodifiableList(ArrayList(initial))
         val sourceHash = liveprogSourceHash(source)
     }
     private data class Command(val id: Long, val operation: LiveprogControlOperation, val name: String?,
@@ -48,8 +49,9 @@ class LiveprogCoordinator(
     private var latestSource = 0L
     private val worker = Thread(::run, "JDSP LiveProg control").apply { isDaemon = true; start() }
 
-    fun submit(source: ByteArray, path: String, enabled: Boolean, documentToken: String? = null): Long = synchronized(lock) {
-        val request = Request(nextId(), source.copyOf(), path, enabled, documentToken)
+    fun submit(source: ByteArray, path: String, enabled: Boolean, documentToken: String? = null,
+        initialParameters: List<LiveprogInitialParameter> = emptyList()): Long = synchronized(lock) {
+        val request = Request(nextId(), source.copyOf(), path, enabled, documentToken, initialParameters)
         latestSource = request.id
         pending.addLast(request)
         lock.notifyAll()
@@ -166,7 +168,7 @@ class LiveprogCoordinator(
             while (terminal == null && candidate == null) {
                 terminal = synchronized(lock) { obsolete(request) }
                 if (terminal != null) break
-                val prepared = native.prepare(request.source.copyOf())
+                val prepared = native.prepare(request.source.copyOf(), request.initialParameters)
                 candidate = prepared.candidate.takeIf { it > 0 }
                 runtimeRevision = prepared.runtimeRevision
                 runtimeCode = prepared.runtimeCode

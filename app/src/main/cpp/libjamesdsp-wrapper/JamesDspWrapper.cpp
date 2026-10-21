@@ -1011,6 +1011,15 @@ static LiveProgRuntimeResult discardNativeLiveprogCandidate(jlong self,uint64_t 
         return preparation.candidates()->discard(candidate);
     } catch(...) {return LIVEPROG_RUNTIME_FAILED;}
 }
+class LiveprogLocalRef {
+    JNIEnv* env_;jobject value_;
+public:
+    LiveprogLocalRef(JNIEnv* env,jobject value):env_(env),value_(value){}
+    LiveprogLocalRef(const LiveprogLocalRef&)=delete;
+    LiveprogLocalRef& operator=(const LiveprogLocalRef&)=delete;
+    ~LiveprogLocalRef(){if(value_)env_->DeleteLocalRef(value_);}
+    jobject get() const{return value_;}
+};
 static jobject makeLiveprogPrepared(JNIEnv* env,const LiveprogPreparedCandidate& result) {
     jstring message=liveprogNewString(env,result.diagnostic.message);
     if(!message) {
@@ -1029,20 +1038,47 @@ static jobject makeLiveprogPrepared(JNIEnv* env,const LiveprogPreparedCandidate&
     env->DeleteLocalRef(type);env->DeleteLocalRef(message);
     return object;
 }
-extern "C" JNIEXPORT jobject JNICALL
-Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_prepareLiveprogCandidate(
-    JNIEnv* env,jobject,jlong self,jbyteArray input) {
+static bool readLiveprogInitialParameters(JNIEnv* env,jobjectArray names,jfloatArray values,
+    std::vector<LiveprogInitialParameter>& output) {
+    if(!names || !values)return false;
+    const jsize count=env->GetArrayLength(names);
+    if(env->ExceptionCheck())return false;
+    const jsize valueCount=env->GetArrayLength(values);
+    if(env->ExceptionCheck() || count<0 || count>LIVEPROG_INITIAL_PARAMETER_MAX || count!=valueCount)return false;
+    std::vector<jfloat> scalars(static_cast<size_t>(count));
+    if(count)env->GetFloatArrayRegion(values,0,count,scalars.data());
+    if(env->ExceptionCheck())return false;
+    output.reserve(static_cast<size_t>(count));
+    for(jsize index=0;index<count;++index) {
+        LiveprogLocalRef key(env,env->GetObjectArrayElement(names,index));
+        if(env->ExceptionCheck() || !key.get())return false;
+        const auto bytes=static_cast<jbyteArray>(key.get());
+        const jsize length=env->GetArrayLength(bytes);
+        if(env->ExceptionCheck() || length<1 || length>LIVEPROG_VARIABLE_NAME_MAX)return false;
+        std::string name;
+        if(liveprogReadSource(env,bytes,name)!=LiveprogTextStatus::Ok)return false;
+        output.push_back({std::move(name),scalars[index]});
+    }
+    return true;
+}
+static jobject prepareLiveprogCandidate(JNIEnv* env,jlong self,jbyteArray input,
+    jobjectArray names,jfloatArray values,bool withInitialParameters) {
     uint64_t unpublished=0;
     try {
         std::string source;
         const auto text=liveprogReadSource(env,input,source);
         if(text==LiveprogTextStatus::JniException)return nullptr;
+        std::vector<LiveprogInitialParameter> parameters;
+        const bool validParameters=text!=LiveprogTextStatus::Ok || !withInitialParameters ||
+            readLiveprogInitialParameters(env,names,values,parameters);
+        if(env->ExceptionCheck())return nullptr;
         LiveprogPreparedCandidate result;
-        if(text!=LiveprogTextStatus::Ok) {
+        if(text!=LiveprogTextStatus::Ok || !validParameters) {
             result.status=LIVEPROG_RUNTIME_REJECTED;
             result.diagnostic.kind=LIVEPROG_DIAGNOSTIC_INVALID_ARGUMENT;
             result.diagnostic.loadResult=LIVEPROG_LOAD_INVALID_ARGUMENT;
             std::snprintf(result.diagnostic.message,sizeof(result.diagnostic.message),"%s",
+                !validParameters?"Invalid initial LiveProg parameters":
                 text==LiveprogTextStatus::EmbeddedNul?"Embedded NUL in LiveProg source":
                 text==LiveprogTextStatus::NullInput?"Null LiveProg source":"Invalid UTF-8 in LiveProg source");
         } else {
@@ -1052,7 +1088,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_prepareLiveprog
                 if(!preparation)result.status=LIVEPROG_RUNTIME_CLOSED;
                 else {
                     StdoutScope stdoutScope(wrapper.get());
-                    result=preparation.candidates()->prepare(source);
+                    result=preparation.candidates()->prepare(source,parameters);
                 }
             }
         }
@@ -1073,6 +1109,17 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_prepareLiveprog
     }
     return nullptr;
 }
+extern "C" JNIEXPORT jobject JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_prepareLiveprogCandidate(
+    JNIEnv* env,jobject,jlong self,jbyteArray source) {
+    return prepareLiveprogCandidate(env,self,source,nullptr,nullptr,false);
+}
+extern "C" JNIEXPORT jobject JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_prepareLiveprogCandidateWithParameters(
+    JNIEnv* env,jobject,jlong self,jbyteArray source,jobjectArray names,jfloatArray values) {
+    return prepareLiveprogCandidate(env,self,source,names,values,true);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_publishLiveprogCandidate(
     JNIEnv* env,jobject,jlong self,jlong candidate,jboolean enabled) {
@@ -1112,15 +1159,6 @@ struct LiveprogOwnedControl {
     LiveProgParameterResult parameter=LIVEPROG_PARAMETER_REJECTED;
     uint64_t generation=0;
     std::vector<LiveProgVariableSnapshot> variables;
-};
-class LiveprogLocalRef {
-    JNIEnv* env_;jobject value_;
-public:
-    LiveprogLocalRef(JNIEnv* env,jobject value):env_(env),value_(value){}
-    LiveprogLocalRef(const LiveprogLocalRef&)=delete;
-    LiveprogLocalRef& operator=(const LiveprogLocalRef&)=delete;
-    ~LiveprogLocalRef(){if(value_)env_->DeleteLocalRef(value_);}
-    jobject get() const{return value_;}
 };
 static LiveprogOwnedControl executeLiveprogControl(jlong self,int operation,const std::string& name,float value) {
     LiveprogOwnedControl result;

@@ -5,6 +5,7 @@ import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogSource
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogInitialParameter
 
 class EelParser {
     var isFileLoaded: Boolean
@@ -114,6 +115,14 @@ class EelParser {
             if (properties.size == MAX_PROPERTIES)
                 break
         }
+    }
+
+    /** Seed missing initializers without moving or rewriting authored assignments. */
+    fun initialParameters(): List<LiveprogInitialParameter> {
+        val source = contents ?: return emptyList()
+        return properties.filterIsInstance<EelNumberRangeProperty<*>>()
+            .filter { EelNumberRangeProperty.findVariable(it.key, source) == null }
+            .map { LiveprogInitialParameter(it.key, it.value.toFloat()) }
     }
 
     fun findAnnotationLine(name: String): Int {

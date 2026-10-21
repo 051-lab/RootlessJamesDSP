@@ -21,6 +21,8 @@ object JamesDspWrapper {
 
     // Serialized LiveProg control worker. IDs remain owned until publish OK or discard.
     external fun prepareLiveprogCandidate(self: JamesDspHandle, source: ByteArray): LiveprogNativePrepared
+    external fun prepareLiveprogCandidateWithParameters(self: JamesDspHandle, source: ByteArray,
+        names: Array<ByteArray>, values: FloatArray): LiveprogNativePrepared
     external fun publishLiveprogCandidate(self: JamesDspHandle, candidate: Long, enabled: Boolean): Int
     external fun discardLiveprogCandidate(self: JamesDspHandle, candidate: Long): Int
 
@@ -35,6 +37,8 @@ object JamesDspWrapper {
     private fun createLiveprogCandidateAdapter(self: JamesDspHandle, release: () -> Unit) = LiveprogNativeAdapter(self,
         object : LiveprogCandidateCalls {
             override fun prepare(handle: Long, source: ByteArray) = prepareLiveprogCandidate(handle, source)
+            override fun prepareWithInitialParameters(handle: Long, source: ByteArray, names: Array<ByteArray>, values: FloatArray) =
+                prepareLiveprogCandidateWithParameters(handle, source, names, values)
             override fun publish(handle: Long, candidate: Long, enabled: Boolean) =
                 publishLiveprogCandidate(handle, candidate, enabled)
             override fun discard(handle: Long, candidate: Long) = discardLiveprogCandidate(handle, candidate)

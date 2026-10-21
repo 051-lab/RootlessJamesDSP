@@ -15,7 +15,7 @@ uint64_t reserveHandle() {
 void LiveprogCandidates::Discard::operator()(LiveProgCandidate* candidate) const noexcept {
     if(candidate)LiveProgCandidateDiscard(&candidate);
 }
-LiveprogPreparedCandidate LiveprogCandidates::prepare(const std::string& source) {
+LiveprogPreparedCandidate LiveprogCandidates::prepare(const std::string& source, const std::vector<LiveprogInitialParameter>& parameters) {
     LiveprogPreparedCandidate result;
     if(source.find('\0')!=std::string::npos) {
         result.status=LIVEPROG_RUNTIME_REJECTED;
@@ -30,7 +30,10 @@ LiveprogPreparedCandidate LiveprogCandidates::prepare(const std::string& source)
     if(info.revision>static_cast<uint64_t>(INT64_MAX)) {result.status=LIVEPROG_RUNTIME_REJECTED;return result;}
     result.generation=info.revision;
     LiveProgCandidate* raw=nullptr;
-    result.status=LiveProgRuntimePrepareWithDiagnostic(runtime_,0,source.c_str(),&raw,&result.diagnostic);
+    std::vector<LiveProgInitialParameter> values;values.reserve(parameters.size());
+    for(const auto& parameter:parameters) values.push_back({parameter.name.c_str(),parameter.value});
+    result.status=LiveProgRuntimePrepareWithInitialParameters(runtime_,0,source.c_str(),
+        values.data(),values.size(),&raw,&result.diagnostic);
     Owner owner(raw);
     if(result.status!=LIVEPROG_RUNTIME_OK)return result;
     const auto identity=reserveHandle();

@@ -113,3 +113,10 @@ set_tests_properties(android_jni_controls PROPERTIES TIMEOUT 60)
 
 add_test(NAME android_jni_stdout_unicode COMMAND android_jni_callbacks stdout_unicode)
 set_tests_properties(android_jni_stdout_unicode PROPERTIES TIMEOUT 60)
+
+add_executable(android_jni_initial_parameters jni_initial_parameters_test.cpp "${wrapper}/LiveprogJni.cpp" "${wrapper}/DspGlobalMemory.cpp" "${wrapper}/AndroidDspSession.cpp" "${wrapper}/LiveprogCandidates.cpp")
+target_include_directories(android_jni_initial_parameters PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/android-jni" "${CMAKE_CURRENT_LIST_DIR}/host_android" "${wrapper}/../libcrashlytics-connector")
+target_compile_options(android_jni_initial_parameters PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(android_jni_initial_parameters PRIVATE -Wl,--gc-sections)
+target_link_libraries(android_jni_initial_parameters PRIVATE jdsp_android_stdout)
+add_test(NAME android_jni_initial_parameters COMMAND android_jni_initial_parameters)

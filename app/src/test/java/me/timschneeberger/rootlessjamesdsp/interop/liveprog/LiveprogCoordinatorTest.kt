@@ -7,6 +7,47 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 class LiveprogCoordinatorTest {
+    @Test fun initialValuesAreOwnedAndSubmittedWithoutRewritingSource() {
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        val seen = java.util.concurrent.atomic.AtomicReference<List<LiveprogInitialParameter>>()
+        val native = object : TestNative() {
+            override fun prepare(source: ByteArray, initialParameters: List<LiveprogInitialParameter>): LiveprogPrepared {
+                entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
+                seen.set(initialParameters.toList()); return LiveprogPrepared(7, 3)
+            }
+            override fun publish(candidate: Long, enabled: Boolean) = LiveprogPublish.PUBLISHED
+        }
+        val results = LinkedBlockingQueue<LiveprogResult>()
+        val coordinator = LiveprogCoordinator(native, results::add)
+        val source = "gain:.5<0,1>Gain\r\n@init\r\nderived=gain*2;\r\n@sample\r\nspl0*=derived;".toByteArray()
+        val initial = mutableListOf(LiveprogInitialParameter("gain", .5f))
+        try {
+            coordinator.submit(source, "/gain.eel", true, initialParameters = initial)
+            assertTrue(entered.await(5, TimeUnit.SECONDS)); initial.clear(); source.fill(0); release.countDown()
+            val result = results.poll(5, TimeUnit.SECONDS) ?: error("Missing terminal")
+            assertEquals(LiveprogTerminal.PUBLISHED, result.terminal)
+            assertEquals(listOf(LiveprogInitialParameter("gain", .5f)), seen.get())
+            assertEquals("gain:.5<0,1>Gain\r\n@init\r\nderived=gain*2;\r\n@sample\r\nspl0*=derived;", result.source.toString(Charsets.UTF_8))
+        } finally { release.countDown(); coordinator.close() }
+    }
+
+    @Test fun adapterUsesOwnedByteNamesAndFloatArrayForInitialValues() {
+        var called = false
+        val calls = object : TestCalls() {
+            override fun prepareWithInitialParameters(handle: Long, source: ByteArray, names: Array<ByteArray>, values: FloatArray): LiveprogNativePrepared {
+                called = true; assertEquals(123L, handle)
+                assertArrayEquals("gain".toByteArray(), names.single()); assertArrayEquals(floatArrayOf(.5f), values, 0f)
+                assertArrayEquals("original".toByteArray(), source)
+                return LiveprogNativePrepared(7, 3, 1, 1, 0, 0, 0, 0, "")
+            }
+        }
+        val adapter = LiveprogNativeAdapter(123, calls)
+        try {
+            val result = adapter.prepare("original".toByteArray(), listOf(LiveprogInitialParameter("gain", .5f)))
+            assertTrue(called); assertEquals(7L, result.candidate)
+        } finally { adapter.close() }
+    }
+
     @Test fun documentBindingIsAnnouncedBeforeTerminalAndPreservedExactly() {
         val events = LinkedBlockingQueue<String>()
         val native = HeldNative()

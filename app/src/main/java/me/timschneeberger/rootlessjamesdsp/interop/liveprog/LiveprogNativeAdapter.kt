@@ -3,6 +3,8 @@ package me.timschneeberger.rootlessjamesdsp.interop.liveprog
 /** Narrow JNI boundary used by the serialized control worker. */
 interface LiveprogCandidateCalls {
     fun prepare(handle: Long, source: ByteArray): LiveprogNativePrepared
+    fun prepareWithInitialParameters(handle: Long, source: ByteArray, names: Array<ByteArray>, values: FloatArray): LiveprogNativePrepared =
+        error("Initial LiveProg parameters unavailable")
     fun publish(handle: Long, candidate: Long, enabled: Boolean): Int
     fun discard(handle: Long, candidate: Long): Int
     fun control(handle: Long, operation: Int, name: ByteArray?, value: Float): LiveprogNativeControl =
@@ -22,7 +24,18 @@ class LiveprogNativeAdapter(
 
     override fun prepare(source: ByteArray): LiveprogPrepared {
         check(!closed) { "Native adapter is closed" }
-        val result = calls.prepare(handle, source)
+        return prepared(calls.prepare(handle, source))
+    }
+
+    override fun prepare(source: ByteArray, initialParameters: List<LiveprogInitialParameter>): LiveprogPrepared {
+        check(!closed) { "Native adapter is closed" }
+        if (initialParameters.isEmpty()) return prepare(source)
+        val names = initialParameters.map { it.name.toByteArray(Charsets.UTF_8) }.toTypedArray()
+        val values = FloatArray(initialParameters.size) { initialParameters[it].value }
+        return prepared(calls.prepareWithInitialParameters(handle, source, names, values))
+    }
+
+    private fun prepared(result: LiveprogNativePrepared): LiveprogPrepared {
         return LiveprogPrepared(result.candidate, result.runtimeRevision, result.runtimeCode,
             LiveprogDiagnostic(result.loadCode, result.diagnosticKind, result.section,
                 result.sourceLine, result.sectionLine, result.message))

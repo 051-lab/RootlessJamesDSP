@@ -5,6 +5,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EelParserTest {
+    @Test fun initialValuesDoNotRewriteSourceOrMoveExistingAssignments() {
+        val source = "gain:.5<0,1>Gain\r\nexisting:.25<0,1>Existing\r\n@init\r\nfirst=existing; existing=.75; derived=gain*2;\r\n@sample\r\nspl0*=derived;"
+        val parser = parse(source)
+        assertEquals(listOf(me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogInitialParameter("gain", .5f)), parser.initialParameters())
+        assertEquals(source, parser.contents)
+    }
+
+    @Test fun listDefaultsWithoutAnInitSectionUseInitialValues() {
+        val parser = parse("mode:2<0,2,1{Off, Normal, Wide}>Mode\n@slider\ngain=mode;\n@sample\nspl0*=gain;")
+        assertEquals(listOf(me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogInitialParameter("mode", 2f)), parser.initialParameters())
+        assertEquals(-1, parser.findAnnotationLine("@init"))
+    }
+
     @Test
     fun parsesLegacyDeclarationsAndNumericFormats() {
         val parser = parse(

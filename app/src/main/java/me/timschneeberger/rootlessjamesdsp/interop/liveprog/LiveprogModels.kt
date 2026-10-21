@@ -49,6 +49,10 @@ internal fun liveprogSourceHash(bytes: ByteArray): String = MessageDigest.getIns
 interface LiveprogNative {
     val engineGeneration: Long
     fun prepare(source: ByteArray): LiveprogPrepared
+    fun prepare(source: ByteArray, initialParameters: List<LiveprogInitialParameter>): LiveprogPrepared {
+        check(initialParameters.isEmpty()) { "Initial LiveProg parameters unavailable" }
+        return prepare(source)
+    }
     fun publish(candidate: Long, enabled: Boolean): LiveprogPublish
     fun discard(candidate: Long)
     fun control(operation: LiveprogControlOperation, name: String?, value: Float): LiveprogControlOutcome =
@@ -85,3 +89,6 @@ data class LiveprogCompletion(
     val submission: LiveprogSubmission, val terminal: LiveprogTerminal,
     val diagnostic: LiveprogDiagnostic, val failure: String?
 ) : java.io.Serializable
+
+/** Candidate-time scalar seed; source assignments still win. */
+data class LiveprogInitialParameter(val name: String, val value: Float)

@@ -4,9 +4,11 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 extern "C" {
 #include "Effects/liveprogRuntime.h"
 }
+struct LiveprogInitialParameter { std::string name; float value; };
 struct LiveprogPreparedCandidate {
     uint64_t handle=0,generation=0;
     LiveProgRuntimeResult status=LIVEPROG_RUNTIME_INVALID;
@@ -23,7 +25,7 @@ public:
     explicit LiveprogCandidates(LiveProgRuntime* runtime):runtime_(runtime){}
     LiveprogCandidates(const LiveprogCandidates&)=delete;
     LiveprogCandidates& operator=(const LiveprogCandidates&)=delete;
-    LiveprogPreparedCandidate prepare(const std::string& source);
+    LiveprogPreparedCandidate prepare(const std::string& source, const std::vector<LiveprogInitialParameter>& parameters = {});
     LiveProgRuntimeResult publish(uint64_t handle);
     LiveProgRuntimeResult discard(uint64_t handle);
 };

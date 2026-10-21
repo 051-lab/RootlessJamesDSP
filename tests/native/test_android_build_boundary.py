@@ -56,8 +56,8 @@ class BuildBoundaryTest(unittest.TestCase):
         with self.assertRaises(ValueError): qualification.check_compile_commands(self.commands, self.core)
 
     def test_missing_or_wrong_core_identity_is_rejected(self):
-        for revision in ['', 'a577e4df2a30828da8c38bb8ada54bdbd894d09c', '8712ac70e97990630362ed394290f132dc0dca73']:
+        for revision in ['', 'bf758241961be5871294b3172b05fb6134ed0cde', 'a577e4df2a30828da8c38bb8ada54bdbd894d09c', '8712ac70e97990630362ed394290f132dc0dca73']:
             with self.assertRaises(ValueError): qualification.check_core_identity(revision)
-        qualification.check_core_identity('bf758241961be5871294b3172b05fb6134ed0cde')
+        qualification.check_core_identity('107045b9842cd00c296ae53df6949175da29d83d')
 
 if __name__ == '__main__': unittest.main()
