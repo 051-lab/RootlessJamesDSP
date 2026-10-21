@@ -101,8 +101,8 @@ class LiveprogEditorActivity : BaseActivity() {
             override fun handleOnBackPressed() {
                 if(isDirty) {
                     this@LiveprogEditorActivity.showYesNoAlert(R.string.editor_save_prompt_title, R.string.editor_save_prompt) {
-                        if(it)
-                            save()
+                        if(it && !save())
+                            return@showYesNoAlert
                         sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_RELOAD_LIVEPROG))
                         finish()
                         return@showYesNoAlert
@@ -215,10 +215,14 @@ class LiveprogEditorActivity : BaseActivity() {
         isDirty = false
     }
 
-    private fun save() {
+    private fun save(): Boolean {
         parser.contents = codeView.text.toString()
-        parser.save()
+        if (!parser.save()) {
+            toast(getString(R.string.editor_save_fail))
+            return false
+        }
         isDirty = false
+        return true
     }
 
     @SuppressLint("SetTextI18n")
@@ -228,7 +232,7 @@ class LiveprogEditorActivity : BaseActivity() {
 
     @SuppressLint("ApplySharedPref", "CommitPrefEdits")
     private fun run() {
-        save()
+        if (!save()) return
 
         val path = parser.path
         path ?: return

@@ -3,7 +3,8 @@ package me.timschneeberger.rootlessjamesdsp.liveprog
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.md5
 import timber.log.Timber
 import java.io.File
-import java.io.FileNotFoundException
+import java.io.IOException
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogSource
 
 class EelParser {
     var isFileLoaded: Boolean
@@ -43,11 +44,11 @@ class EelParser {
 
         this.path = path
         try {
-            contents = File(path).readText()
+            contents = LiveprogSource.read(File(path)).text
             fileName = File(path).nameWithoutExtension
         }
-        catch (ex: FileNotFoundException) {
-            Timber.e("File not found '$path'")
+        catch (ex: IOException) {
+            Timber.e(ex, "Unable to read LiveProg source '$path'")
             reset()
             return false
         }
@@ -77,12 +78,16 @@ class EelParser {
         if(!isFileLoaded)
             return false
 
-        contents?.let {
-            File(path!!).writeText(it)
-            return true
+        val text = contents ?: return false
+        return try {
+            // Validate before opening the output file, so encoding errors cannot truncate it.
+            val source = LiveprogSource.fromText(text)
+            File(path!!).writeBytes(source.copyBytes())
+            true
+        } catch (ex: IOException) {
+            Timber.e(ex, "Unable to save LiveProg source '$path'")
+            false
         }
-
-        return false
     }
 
     fun parse(skipProperties: Boolean = false) {
@@ -161,13 +166,13 @@ class EelParser {
         if(!isFileLoaded)
             return false
 
+        var updated = contents ?: return false
         properties.forEach { prop ->
             prop.restoreDefaults()
-            manipulateProperty(prop)
+            updated = prop.manipulateProperty(updated) ?: return false
         }
-        save()
-
-        return true
+        contents = updated
+        return save()
     }
 
     fun manipulateProperty(prop: EelBaseProperty): Boolean {

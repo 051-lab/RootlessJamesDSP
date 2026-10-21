@@ -14,6 +14,7 @@ import me.timschneeberger.rootlessjamesdsp.dsp.DarwinFilterPackage
 import me.timschneeberger.rootlessjamesdsp.dsp.DarwinOversampling
 import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.loadLiveprogFile
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBandList
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
@@ -466,23 +467,21 @@ abstract class JamesDspBaseEngine(
     {
         val fullPath = FileLibraryPreference.createFullPathCompat(context, path)
 
-        if(!File(fullPath).exists() || File(fullPath).isDirectory) {
-            Timber.w("setLiveprog: file does not exist")
-            return setLiveprogInternal(false, "", "")
-        }
-
-        return safeFileReader(fullPath)?.use {
-            val name = File(fullPath).name
-            val source = it.readText()
-            val parser = EelParser().apply {
-                contents = source
-                parse()
-            }
-            val initializedSource = parser.properties.fold(source) { script, property ->
-                property.manipulateProperty(script) ?: script
-            }
-            setLiveprogInternal(enable, name, initializedSource)
-        } ?: false
+        return loadLiveprogFile(enable, fullPath,
+            disable = { setLiveprogInternal(false, "", "") },
+            submit = { loaded ->
+                val name = File(fullPath).name
+                val source = loaded.text
+                val parser = EelParser().apply {
+                    contents = source
+                    parse()
+                }
+                // Runtime host overrides replace this legacy initialization in the next adoption step.
+                val initializedSource = parser.properties.fold(source) { script, property ->
+                    property.manipulateProperty(script) ?: script
+                }
+                setLiveprogInternal(true, name, initializedSource)
+            })
     }
 
     private fun safeFileReader(path: String) =
