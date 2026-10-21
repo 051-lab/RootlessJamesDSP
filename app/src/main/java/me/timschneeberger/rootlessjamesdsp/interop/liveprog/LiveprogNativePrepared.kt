@@ -1,9 +1,9 @@
 package me.timschneeberger.rootlessjamesdsp.interop.liveprog
 
-/** Owned JNI payload. Generation is the runtime revision captured before preparation. */
+/** Owned JNI payload. Runtime revision is captured before preparation; engine identity belongs to the adapter. */
 class LiveprogNativePrepared(
     val candidate: Long,
-    val generation: Long,
+    val runtimeRevision: Long,
     val runtimeCode: Int,
     val loadCode: Int,
     val diagnosticKind: Int,

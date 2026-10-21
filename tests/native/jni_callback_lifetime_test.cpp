@@ -30,6 +30,9 @@ static void holdProcess(dspsys* dsp,float* input,float* output,size_t frames){
 }
 static int globals=1,locals=0,notifications=0;
 static bool pending=false,throwExec=false,closeResult=false,vdc=false,stdoutMode=false,runtimeMode=false;
+static bool unicodeOutput=false,outputUtf16=false;
+static std::u16string callbackText;
+static jstring callbackString(JNIEnv*,const jchar* text,jsize size){callbackText.clear();for(jsize i=0;i<size;++i)callbackText.push_back(text[i]);outputUtf16=true;++locals;return reinterpret_cast<jstring>(&callbackText);}
 struct HostArray {void* data;jsize length;};
 static jsize arrayLength(JNIEnv*,jarray array){return reinterpret_cast<HostArray*>(array)->length;}
 static jfloat* floats(JNIEnv*,jfloatArray array,jboolean*){return static_cast<jfloat*>(reinterpret_cast<HostArray*>(array)->data);}
@@ -60,8 +63,12 @@ static void notify(JNIEnv* env,jobject,jmethodID method,va_list arguments) {
     if(stdoutMode){
         if(method!=reinterpret_cast<jmethodID>(4))return;
         CHECK(locals==2);++notifications;
-        const char* message=reinterpret_cast<const char*>(va_arg(arguments,jstring));
-        CHECK(!std::strcmp(message,notifications==1?"init1":notifications==2?"init2":"audio"));
+        CHECK(!unicodeOutput || outputUtf16);
+        auto message=va_arg(arguments,jstring);
+        if(outputUtf16) {
+            const auto expected=notifications==1?(unicodeOutput?u"init1\U0001f600":u"init1"):notifications==2?u"init2":u"audio";
+            CHECK(*reinterpret_cast<std::u16string*>(message)==expected);
+        } else CHECK(!std::strcmp(reinterpret_cast<const char*>(message),notifications==1?"init1":notifications==2?"init2":"audio"));
         if(notifications==1)Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(env,nullptr,handle);
         return;
     }
@@ -92,7 +99,8 @@ int main(int argc,char** argv){
         CHECK(!isStdOutHandlerSet());return 0;
     }
     runtimeMode=argc>1 && std::string(argv[1])=="runtime";
-    stdoutMode=argc>1 && std::string(argv[1])=="stdout";
+    unicodeOutput=argc>1 && std::string(argv[1])=="stdout_unicode";
+    stdoutMode=unicodeOutput || (argc>1 && std::string(argv[1])=="stdout");
     throwExec=argc>1 && std::string(argv[1])=="throw";
     closeResult=argc>1 && std::string(argv[1])=="result";
     vdc=argc>1 && std::string(argv[1])=="vdc";
@@ -102,7 +110,7 @@ int main(int argc,char** argv){
     functions.NewLocalRef=local;functions.DeleteLocalRef=deleteLocal;functions.DeleteGlobalRef=deleteGlobal;
     functions.GetShortArrayElements=shorts;functions.ReleaseShortArrayElements=releaseShorts;
     functions.GetIntArrayElements=ints;functions.ReleaseIntArrayElements=releaseInts;
-    functions.NewStringUTF=newString;functions.GetArrayLength=arrayLength;functions.GetFloatArrayElements=floats;functions.ReleaseFloatArrayElements=releaseFloats;
+    functions.NewString=callbackString;functions.NewStringUTF=newString;functions.GetArrayLength=arrayLength;functions.GetFloatArrayElements=floats;functions.ReleaseFloatArrayElements=releaseFloats;
     functions.CallVoidMethodV=notify;functions.ExceptionCheck=noException;
     JNIEnv env{&functions};
     if(argc>1 && std::string(argv[1])=="alloc"){
@@ -205,6 +213,7 @@ int main(int argc,char** argv){
     const char* source="@sample\nspl0*=.5;spl1*=.5;";
     if(stdoutMode){
         const char* printing="@init\nprintf(\"init1\");printf(\"init2\");counter=0;\n@sample\ncounter==0 ? printf(\"audio\");counter+=1;";
+        if(unicodeOutput)printing="@init\nprintf(\"init1\xf0\x9f\x98\x80\");printf(\"init2\");counter=0;\n@sample\ncounter==0 ? printf(\"audio\");counter+=1;";
         CHECK(Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(&env,nullptr,handle,true,reinterpret_cast<jstring>(2),reinterpret_cast<jstring>(const_cast<char*>(printing))));
         CHECK(notifications==0);
         float input[128]{},output[128]{};HostArray in{input,128},out{output,128};

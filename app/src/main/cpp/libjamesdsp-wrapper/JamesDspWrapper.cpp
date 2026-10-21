@@ -27,6 +27,7 @@ extern "C" {
 
 static JavaVM* javaVm = nullptr;
 static SessionHandles<JamesDspWrapper> wrapperRegistry;
+static void throwLiveprogException(JNIEnv*,const char*,const char*);
 
 #define RETURN_IF_NULL(name, retval) \
     if(name == nullptr)      \
@@ -963,22 +964,34 @@ void receiveLiveprogStdOut(const char *buffer, void* userData)
 extern "C" JNIEXPORT jlong JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_drainLiveprogOutput(JNIEnv* env,jobject,jlong self)
 {
-    DECLARE_WRAPPER(0)
-    auto batch=wrapper->output.take();
-    if(!batch.count)return batch.dropped;
-    jobject callback=env->NewLocalRef(wrapper->callbackInterface);
-    const jmethodID onOutput=wrapper->callbackOnLiveprogOutput;
-    wrapperLease.reset();
-    if(callback==nullptr)return batch.dropped;
-    for(size_t i=0;i<batch.count && !env->ExceptionCheck();++i)
-    {
-        jstring message=env->NewStringUTF(batch.messages[i].text);
-        if(message==nullptr)break;
-        env->CallVoidMethod(callback,onOutput,message);
-        env->DeleteLocalRef(message);
+    jobject callback=nullptr;
+    jstring message=nullptr;
+    jlong dropped=0;
+    try {
+        DECLARE_WRAPPER(0)
+        auto batch=wrapper->output.take();
+        dropped=batch.dropped;
+        if(!batch.count)return dropped;
+        callback=env->NewLocalRef(wrapper->callbackInterface);
+        const jmethodID onOutput=wrapper->callbackOnLiveprogOutput;
+        wrapperLease.reset();
+        if(!callback)return dropped;
+        for(size_t i=0;i<batch.count && !env->ExceptionCheck();++i) {
+            message=liveprogNewString(env,batch.messages[i].text);
+            if(!message) {
+                throwLiveprogException(env,"java/lang/IllegalStateException","Invalid UTF-8 in LiveProg output");break;
+            }
+            env->CallVoidMethod(callback,onOutput,message);
+            env->DeleteLocalRef(message);message=nullptr;
+        }
+    } catch(const std::bad_alloc&) {
+        throwLiveprogException(env,"java/lang/OutOfMemoryError","LiveProg output allocation failed");
+    } catch(...) {
+        throwLiveprogException(env,"java/lang/IllegalStateException","LiveProg output delivery failed");
     }
-    env->DeleteLocalRef(callback);
-    return batch.dropped;
+    if(message)env->DeleteLocalRef(message);
+    if(callback)env->DeleteLocalRef(callback);
+    return dropped;
 }
 
 
@@ -1091,6 +1104,122 @@ extern "C" JNIEXPORT jint JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_discardLiveprogCandidate(
     JNIEnv*,jobject,jlong self,jlong candidate) {
     return discardNativeLiveprogCandidate(self,static_cast<uint64_t>(candidate));
+}
+
+
+struct LiveprogOwnedControl {
+    LiveProgRuntimeResult code=LIVEPROG_RUNTIME_INVALID;
+    LiveProgParameterResult parameter=LIVEPROG_PARAMETER_REJECTED;
+    uint64_t generation=0;
+    std::vector<LiveProgVariableSnapshot> variables;
+};
+class LiveprogLocalRef {
+    JNIEnv* env_;jobject value_;
+public:
+    LiveprogLocalRef(JNIEnv* env,jobject value):env_(env),value_(value){}
+    LiveprogLocalRef(const LiveprogLocalRef&)=delete;
+    LiveprogLocalRef& operator=(const LiveprogLocalRef&)=delete;
+    ~LiveprogLocalRef(){if(value_)env_->DeleteLocalRef(value_);}
+    jobject get() const{return value_;}
+};
+static LiveprogOwnedControl executeLiveprogControl(jlong self,int operation,const std::string& name,float value) {
+    LiveprogOwnedControl result;
+    auto wrapper=wrapperRegistry.acquire(static_cast<uint64_t>(self),false);
+    if(!wrapper)return result;
+    auto control=wrapper->session->tryControl();
+    if(!control){result.code=LIVEPROG_RUNTIME_BUSY;return result;}
+    StdoutScope stdoutScope(wrapper.get());
+    auto* runtime=control.runtime();
+    LiveProgRuntimeInfo info{};
+    result.code=LiveProgRuntimeGetInfo(runtime,&info);
+    if(result.code!=LIVEPROG_RUNTIME_OK)return result;
+    if(info.revision>static_cast<uint64_t>(INT64_MAX) ||
+       (operation!=4 && info.revision==static_cast<uint64_t>(INT64_MAX))) {
+        result.code=LIVEPROG_RUNTIME_REJECTED;return result;
+    }
+    result.generation=info.revision;
+    switch(operation) {
+    case 1: case 2: {
+        if(value!=0.f && value!=1.f){result.code=LIVEPROG_RUNTIME_REJECTED;break;}
+        const bool enabled=operation==1?value!=0.f:wrapper->liveprogEnabled;
+        const bool frozen=operation==2?value!=0.f:wrapper->liveprogFrozen;
+        result.code=LiveProgRuntimeSetEnabled(runtime,0,enabled && !frozen);
+        if(result.code==LIVEPROG_RUNTIME_OK){wrapper->liveprogEnabled=enabled;wrapper->liveprogFrozen=frozen;}
+        break;
+    }
+    case 3:
+        result.code=LiveProgRuntimeSetParameter(runtime,0,name.c_str(),value,&result.parameter);break;
+    case 4: {
+        size_t count=0;
+        result.code=LiveProgRuntimeCopyVariables(runtime,0,nullptr,0,&count);
+        if(result.code!=LIVEPROG_RUNTIME_OK)break;
+        if(count>static_cast<size_t>(INT32_MAX)){result.code=LIVEPROG_RUNTIME_REJECTED;break;}
+        if(count) {
+            result.variables.resize(count);
+            result.code=LiveProgRuntimeCopyVariables(runtime,0,result.variables.data(),count,&count);
+            if(result.code==LIVEPROG_RUNTIME_OK)result.variables.resize(count);
+            else result.variables.clear();
+        }
+        break;
+    }
+    default:result.code=LIVEPROG_RUNTIME_INVALID;break;
+    }
+    const auto observed=LiveProgRuntimeGetInfo(runtime,&info);
+    if(observed==LIVEPROG_RUNTIME_OK)result.generation=info.revision;
+    // Never advertise retryable BUSY after an operation may have committed.
+    else if(result.code==LIVEPROG_RUNTIME_OK)result.code=LIVEPROG_RUNTIME_FAILED;
+    return result;
+}
+static jobject makeLiveprogControl(JNIEnv* env,const LiveprogOwnedControl& result) {
+    const auto count=static_cast<jsize>(result.variables.size());
+    std::vector<jfloat> values;values.reserve(result.variables.size());
+    for(const auto& variable:result.variables)values.push_back(variable.value);
+    LiveprogLocalRef stringClass(env,env->FindClass("java/lang/String"));
+    if(!stringClass.get())return nullptr;
+    LiveprogLocalRef names(env,env->NewObjectArray(count,static_cast<jclass>(stringClass.get()),nullptr));
+    if(!names.get() || env->ExceptionCheck())return nullptr;
+    for(jsize index=0;index<count;++index) {
+        LiveprogLocalRef name(env,liveprogNewString(env,result.variables[index].name));
+        if(!name.get()) {
+            throwLiveprogException(env,"java/lang/IllegalStateException","Invalid UTF-8 variable name");return nullptr;
+        }
+        env->SetObjectArrayElement(static_cast<jobjectArray>(names.get()),index,name.get());
+        if(env->ExceptionCheck())return nullptr;
+    }
+    LiveprogLocalRef floats(env,env->NewFloatArray(count));
+    if(!floats.get() || env->ExceptionCheck())return nullptr;
+    if(count)env->SetFloatArrayRegion(static_cast<jfloatArray>(floats.get()),0,count,values.data());
+    if(env->ExceptionCheck())return nullptr;
+    LiveprogLocalRef type(env,env->FindClass("me/timschneeberger/rootlessjamesdsp/interop/liveprog/LiveprogNativeControl"));
+    if(!type.get())return nullptr;
+    const auto constructor=env->GetMethodID(static_cast<jclass>(type.get()),"<init>","(IIJ[Ljava/lang/String;[F)V");
+    if(!constructor || env->ExceptionCheck())return nullptr;
+    jobject object=env->NewObject(static_cast<jclass>(type.get()),constructor,
+        static_cast<jint>(result.code),static_cast<jint>(result.parameter),static_cast<jlong>(result.generation),
+        static_cast<jobjectArray>(names.get()),static_cast<jfloatArray>(floats.get()));
+    if(env->ExceptionCheck()) {if(object)env->DeleteLocalRef(object);return nullptr;}
+    return object;
+}
+extern "C" JNIEXPORT jobject JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_liveprogControl(
+    JNIEnv* env,jobject,jlong self,jint operation,jbyteArray input,jfloat value) {
+    try {
+        std::string name;
+        LiveprogOwnedControl result;
+        if(operation==3) {
+            const auto text=liveprogReadSource(env,input,name);
+            if(text==LiveprogTextStatus::JniException)return nullptr;
+            if(text!=LiveprogTextStatus::Ok){result.code=LIVEPROG_RUNTIME_REJECTED;return makeLiveprogControl(env,result);}
+        }
+        result=executeLiveprogControl(self,operation,name,value);
+        // All native admission/control/registry scopes ended before Java construction.
+        return makeLiveprogControl(env,result);
+    } catch(const std::bad_alloc&) {
+        throwLiveprogException(env,"java/lang/OutOfMemoryError","LiveProg control allocation failed");
+    } catch(...) {
+        throwLiveprogException(env,"java/lang/IllegalStateException","LiveProg control failed");
+    }
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *)

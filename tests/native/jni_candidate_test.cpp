@@ -42,6 +42,7 @@ static jobject constructPrepared(JNIEnv* env,jclass,jmethodID method,va_list arg
     if(failObject){pending=true;return nullptr;}
     ++locals;return reinterpret_cast<jobject>(&prepared);
 }
+#ifndef JDSP_CANDIDATE_FIXTURE_NO_MAIN
 int main() {
     globals=0;locals=0;
     JNINativeInterface table{};
@@ -119,3 +120,5 @@ int main() {
     CHECK(locals==0 && notifications==0);
     std::puts("actual JNI owned prepare/publish/discard, BUSY/stale, diagnostics and reentrant close PASS");
 }
+
+#endif

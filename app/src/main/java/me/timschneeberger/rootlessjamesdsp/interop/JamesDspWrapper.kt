@@ -4,6 +4,7 @@ import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogNativePrepared
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogNativeAdapter
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCandidateCalls
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogNativeControl
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 
 typealias JamesDspHandle = Long
@@ -21,6 +22,8 @@ object JamesDspWrapper {
     external fun publishLiveprogCandidate(self: JamesDspHandle, candidate: Long, enabled: Boolean): Int
     external fun discardLiveprogCandidate(self: JamesDspHandle, candidate: Long): Int
 
+    private external fun liveprogControl(self: JamesDspHandle, operation: Int, name: ByteArray?, value: Float): LiveprogNativeControl
+
     /** Borrows this engine: its owner must close the coordinator before free(self). */
     fun liveprogCandidateAdapter(self: JamesDspHandle) = LiveprogNativeAdapter(self,
         object : LiveprogCandidateCalls {
@@ -28,6 +31,9 @@ object JamesDspWrapper {
             override fun publish(handle: Long, candidate: Long, enabled: Boolean) =
                 publishLiveprogCandidate(handle, candidate, enabled)
             override fun discard(handle: Long, candidate: Long) = discardLiveprogCandidate(handle, candidate)
+            override fun control(handle: Long, operation: Int, name: ByteArray?, value: Float) =
+                liveprogControl(handle, operation, name, value)
+            override fun drainOutput(handle: Long) = drainLiveprogOutput(handle)
         })
 
     // Benchmarking
