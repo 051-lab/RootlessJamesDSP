@@ -33,8 +33,10 @@ class JamesDspLocalEngine(
 
     private val liveprogApplication = LiveprogApplication(liveprogControl)
 
-    private inline fun <T> withHandle(fallback: T, block: (JamesDspHandle) -> T): T =
-        synchronized(this) { if (handle == 0L) fallback else block(handle) }
+    private val controlAccess = EngineControlAccess(this) { handle }
+
+    private fun <T> withHandle(fallback: T, block: (JamesDspHandle) -> T): T =
+        controlAccess.withHandle(fallback, block)
 
     override var sampleRate: Float
         set(value) {
@@ -51,16 +53,17 @@ class JamesDspLocalEngine(
     }
 
     private fun applySampleRate(value: Float, direct: Boolean) {
-        val applied = withHandle(false) {
-            super.sampleRate = value
+        withHandle(Unit) { current ->
             if (direct)
-                JamesDspWrapper.setDirectSamplingRate(it, value, false)
+                JamesDspWrapper.setDirectSamplingRate(current, value, false)
             else
-                JamesDspWrapper.setSamplingRate(it, value, false)
-            true
+                JamesDspWrapper.setSamplingRate(current, value, false)
+            controlAccess.commitIfCurrent(current, Unit) {
+                super.sampleRate = value
+                if (reportSampleRate)
+                    context.sendLocalBroadcast(Intent(Constants.ACTION_SAMPLE_RATE_UPDATED))
+            }
         }
-        if (applied && reportSampleRate)
-            context.sendLocalBroadcast(Intent(Constants.ACTION_SAMPLE_RATE_UPDATED))
     }
 
     init {
@@ -71,7 +74,7 @@ class JamesDspLocalEngine(
     override fun close() {
         val detached = synchronized(this) {
             if (handle == 0L) false else {
-                handle = 0L // Existing monitored PCM/control callers have returned; stop future callers.
+                handle = 0L // PCM has returned; native registry retirement drains admitted controls.
                 true
             }
         }
@@ -79,9 +82,9 @@ class JamesDspLocalEngine(
             if (detached) super.close()
         } finally {
             liveprogControl.requestClose()
-            // A legacy native callback can close us reentrantly inside withHandle().
-            // Joining while that outer monitor is held can deadlock worker callback delivery.
-            if (!Thread.holdsLock(this)) liveprogControl.close()
+            // A callback may close reentrantly under a control or caller-held PCM monitor.
+            // Request shutdown there; joining can deadlock another worker callback using that monitor.
+            if (!Thread.holdsLock(this) && !controlAccess.isHeldByCurrentThread) liveprogControl.close()
         }
     }
 
