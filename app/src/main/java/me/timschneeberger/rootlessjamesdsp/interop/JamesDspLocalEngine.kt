@@ -3,6 +3,7 @@ package me.timschneeberger.rootlessjamesdsp.interop
 import android.content.Context
 import android.content.Intent
 import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.LiveprogCoordinator
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import timber.log.Timber
@@ -13,6 +14,21 @@ class JamesDspLocalEngine(
     private val reportSampleRate: Boolean = true,
 ) : JamesDspBaseEngine(context, callbacks, reportSampleRate) {
     private var handle: JamesDspHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
+    private val liveprogControl = JamesDspWrapper.liveprogOwnedCandidateAdapter(handle).let { native ->
+        try {
+            LiveprogCoordinator(native,
+                listener = { callbacks?.onLiveprogCompleted(it.completion()) },
+                outputListener = {
+                    if (it.dropped != 0L) Timber.w("LiveProg dropped ${it.dropped} stdout messages")
+                    it.failure?.let { failure -> Timber.w("LiveProg stdout delivery failed: $failure") }
+                },
+                startedListener = { callbacks?.onLiveprogStarted(it) })
+        } catch (error: Throwable) {
+            // No worker/processing caller owns this newly allocated engine if startup fails.
+            try { native.close() } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+            throw error
+        }
+    }
 
     private inline fun <T> withHandle(fallback: T, block: (JamesDspHandle) -> T): T =
         synchronized(this) { if (handle == 0L) fallback else block(handle) }
@@ -50,13 +66,20 @@ class JamesDspLocalEngine(
     }
 
     override fun close() {
-        val oldHandle = synchronized(this) {
-            if (handle == 0L) return
-            super.close()
-            handle.also { handle = 0L }
+        val detached = synchronized(this) {
+            if (handle == 0L) false else {
+                handle = 0L // Existing monitored PCM/control callers have returned; stop future callers.
+                true
+            }
         }
-        JamesDspWrapper.free(oldHandle)
-        Timber.d("Handle $oldHandle has been freed")
+        try {
+            if (detached) super.close()
+        } finally {
+            liveprogControl.requestClose()
+            // A legacy native callback can close us reentrantly inside withHandle().
+            // Joining while that outer monitor is held can deadlock worker callback delivery.
+            if (!Thread.holdsLock(this)) liveprogControl.close()
+        }
     }
 
     // Processing

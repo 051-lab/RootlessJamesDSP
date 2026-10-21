@@ -56,8 +56,13 @@ class LiveprogCoordinator(
         request.id
     }
 
-    override fun close() {
+    /** Stop submissions immediately; an enclosing callback/monitor must return before joining. */
+    fun requestClose() {
         synchronized(lock) { closed = true; lock.notifyAll() }
+    }
+
+    override fun close() {
+        requestClose()
         // A completion listener runs on this worker and may close its own coordinator.
         if (Thread.currentThread() !== worker) stopped.await()
     }

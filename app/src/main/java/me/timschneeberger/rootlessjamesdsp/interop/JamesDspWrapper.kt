@@ -27,7 +27,12 @@ object JamesDspWrapper {
     private external fun liveprogControl(self: JamesDspHandle, operation: Int, name: ByteArray?, value: Float): LiveprogNativeControl
 
     /** Borrows this engine: its owner must close the coordinator before free(self). */
-    fun liveprogCandidateAdapter(self: JamesDspHandle) = LiveprogNativeAdapter(self,
+    fun liveprogCandidateAdapter(self: JamesDspHandle) = createLiveprogCandidateAdapter(self) {}
+
+    /** Takes engine ownership. Coordinator cleanup must be the final caller of adapter.close(). */
+    fun liveprogOwnedCandidateAdapter(self: JamesDspHandle) = createLiveprogCandidateAdapter(self) { free(self) }
+
+    private fun createLiveprogCandidateAdapter(self: JamesDspHandle, release: () -> Unit) = LiveprogNativeAdapter(self,
         object : LiveprogCandidateCalls {
             override fun prepare(handle: Long, source: ByteArray) = prepareLiveprogCandidate(handle, source)
             override fun publish(handle: Long, candidate: Long, enabled: Boolean) =
@@ -36,7 +41,7 @@ object JamesDspWrapper {
             override fun control(handle: Long, operation: Int, name: ByteArray?, value: Float) =
                 liveprogControl(handle, operation, name, value)
             override fun drainOutput(handle: Long) = drainLiveprogOutput(handle)
-        })
+        }, release)
 
     // Benchmarking
     external fun getBenchmarkSize(): Int

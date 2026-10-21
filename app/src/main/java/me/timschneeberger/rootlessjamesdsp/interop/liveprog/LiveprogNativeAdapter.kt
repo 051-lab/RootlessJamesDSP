@@ -1,6 +1,6 @@
 package me.timschneeberger.rootlessjamesdsp.interop.liveprog
 
-/** Narrow JNI boundary; engine ownership remains with the local engine. */
+/** Narrow JNI boundary used by the serialized control worker. */
 interface LiveprogCandidateCalls {
     fun prepare(handle: Long, source: ByteArray): LiveprogNativePrepared
     fun publish(handle: Long, candidate: Long, enabled: Boolean): Int
@@ -10,8 +10,12 @@ interface LiveprogCandidateCalls {
     fun drainOutput(handle: Long): Long = 0
 }
 
-/** Serialized worker only. Borrows a stable handle; close the coordinator before freeing the engine. */
-class LiveprogNativeAdapter(private val handle: Long, private val calls: LiveprogCandidateCalls) : LiveprogNative {
+/** Serialized worker only. Optional release runs once, after the coordinator's final cleanup/drain. */
+class LiveprogNativeAdapter(
+    private val handle: Long,
+    private val calls: LiveprogCandidateCalls,
+    private val release: () -> Unit = {}
+) : LiveprogNative {
     init { require(handle > 0) { "Invalid native engine handle" } }
     override val engineGeneration: Long get() = handle
     private var closed = false
@@ -50,6 +54,10 @@ class LiveprogNativeAdapter(private val handle: Long, private val calls: Livepro
         return calls.drainOutput(handle)
     }
 
-    override fun close() { closed = true }
+    override fun close() {
+        if (closed) return
+        closed = true
+        release()
+    }
 
 }
