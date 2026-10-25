@@ -183,7 +183,7 @@ class DarwinRequestGateTest {
         assertTrue(gate.replaceRequest(latest,
             takePending = { events.add("taken"); pending.also { pending = null } },
             dispose = {
-                assertFalse(Thread.holdsLock(gate.lock))
+                assertFalse(gate.lock.isHeldByCurrentThread)
                 assertEquals(old, it); events.add("retired")
             }))
         org.junit.Assert.assertNull(pending)

@@ -41,7 +41,13 @@ class JamesDspLocalEngine(
     /** Opt-in bounded native bundle; capture-loop retry/metadata ownership is handled by its caller. */
     fun tryDarwinHandoff(external: Boolean, harmonics: Boolean,
         threshold: Float, release: Float, gain: Float): Int = controlAccess.tryWithHandle(0, -1) {
-        JamesDspWrapper.tryDarwinHandoff(it, external, harmonics, threshold, release, gain)
+        val result = JamesDspWrapper.tryDarwinHandoff(it, external, harmonics, threshold, release, gain)
+        if (result == 1) {
+            if (handle != it) return@tryWithHandle -1
+            externalDarwinProcessing = external
+            externalDarwinHarmonics = external && harmonics
+        }
+        result
     }
 
     override var sampleRate: Float
@@ -149,12 +155,12 @@ class JamesDspLocalEngine(
     // Effect config
     override fun setOutputControl(threshold: Float, release: Float, postGain: Float): Boolean {
         return withHandle(false) {
-            JamesDspWrapper.setLimiter(it, threshold, release) and JamesDspWrapper.setPostGain(it, postGain)
+            JamesDspWrapper.setLimiter(it, threshold, release) and JamesDspWrapper.setPostGain(it, DarwinStagePolicy.mainGain(postGain, externalDarwinProcessing))
         }
     }
 
     override fun setOutputLimiterEnabled(enabled: Boolean): Boolean =
-        withHandle(false) { JamesDspWrapper.setLimiterEnabled(it, enabled) }
+        withHandle(false) { JamesDspWrapper.setLimiterEnabled(it, DarwinStagePolicy.mainEnabled(enabled, externalDarwinProcessing)) }
 
     override fun setReverb(enable: Boolean, preset: Int): Boolean
     {
@@ -183,7 +189,7 @@ class JamesDspLocalEngine(
 
     override fun setVacuumTube(enable: Boolean, level: Float): Boolean
     {
-        return withHandle(false) { JamesDspWrapper.setVacuumTube(it, enable, level) }
+        return withHandle(false) { JamesDspWrapper.setVacuumTube(it, DarwinStagePolicy.mainEnabled(enable, externalDarwinHarmonics), level) }
     }
 
     fun getLimiterGainReduction(): Float = withHandle(0f, JamesDspWrapper::getLimiterGainReduction)
@@ -227,7 +233,7 @@ class JamesDspLocalEngine(
         irSampleRate: Int,
     ): Boolean {
         return withHandle(false) {
-            JamesDspWrapper.setConvolver(it, enable, impulseResponse, irChannels, irFrames)
+            JamesDspWrapper.setConvolver(it, DarwinStagePolicy.mainEnabled(enable, externalDarwinProcessing), impulseResponse, irChannels, irFrames)
         }
     }
 

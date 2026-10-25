@@ -4,8 +4,8 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /** Serialize control callers without holding the PCM monitor during native work. */
-internal class EngineControlAccess(private val processingMonitor: Any, private val readHandle: () -> Long) {
-    private val controlMonitor = ReentrantLock()
+internal class EngineControlAccess(private val processingMonitor: Any, @PublishedApi internal val readHandle: () -> Long) {
+    @PublishedApi internal val controlMonitor = ReentrantLock()
     val isHeldByCurrentThread get() = controlMonitor.isHeldByCurrentThread
 
     fun <T> withHandle(fallback: T, block: (Long) -> T): T = controlMonitor.withLock {
@@ -16,7 +16,7 @@ internal class EngineControlAccess(private val processingMonitor: Any, private v
     }
 
     /** Requires a volatile/atomic identity provider. Never acquires the PCM monitor or waits. */
-    fun <T> tryWithHandle(busy: T, closed: T, block: (Long) -> T): T {
+    inline fun <T> tryWithHandle(busy: T, closed: T, block: (Long) -> T): T {
         if (!controlMonitor.tryLock()) return busy
         try {
             val handle = readHandle()

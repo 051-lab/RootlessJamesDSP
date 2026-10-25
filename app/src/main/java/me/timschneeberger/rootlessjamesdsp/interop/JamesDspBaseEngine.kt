@@ -32,9 +32,9 @@ abstract class JamesDspBaseEngine(
     private val reportSampleRate: Boolean = true,
 ) : AutoCloseable {
     abstract var enabled: Boolean
-    var externalDarwinProcessing = false
-    var externalDarwinConvolver = false
-    var externalDarwinHarmonics = false
+    @Volatile var externalDarwinProcessing = false
+    @Volatile var externalDarwinConvolver = false
+    @Volatile var externalDarwinHarmonics = false
     open var sampleRate: Float = 0.0f
         set(value) {
             field = value

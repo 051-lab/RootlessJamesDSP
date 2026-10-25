@@ -615,6 +615,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         activeTrack = track
 
         // TODO Move all audio-related code to C++
+        val handoff = DarwinAudioHandoff<DarwinUpdate>()
         val thread = Thread {
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -702,18 +703,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     if (sampleCount == 0)
                         continue
 
-                    val fadingIn = fadeInNextBuffer
+                    val waitingForHandoff = handoff.isWaiting
+                    val fadingIn = fadeInNextBuffer && !waitingForHandoff
                     val darwinUpdate = if (
-                        !fadingIn && deferredDarwinRetirement.get() == null
+                        !waitingForHandoff && !fadingIn && deferredDarwinRetirement.get() == null
                     ) pendingDarwinUpdate.getAndSet(null) else null
-                    val bypassUpdate = if (!fadingIn)
+                    if (darwinUpdate != null) handoff.offer(darwinUpdate)
+                    val bypassUpdate = if (!waitingForHandoff && !fadingIn)
                         pendingBypass.getAndSet(null)?.takeIf { it != processingBypassed }
                     else null
                     val fadingOut = darwinUpdate != null || bypassUpdate != null
                     val processingStart = System.nanoTime()
 
                     if(encoding == AudioEncoding.PcmShort) {
-                        if (processingBypassed) {
+                        if (handoff.silence(shortOutBuffer, sampleCount)) {
+                            // Retained transition is muted while admission is busy.
+                        } else if (processingBypassed) {
                             shortBuffer.copyInto(shortOutBuffer, endIndex = sampleCount)
                             if (fadingIn) DarwinOversampling.fadeHead(shortOutBuffer, fadeFrames, sampleCount)
                             if (fadingOut) DarwinOversampling.fadeTail(shortOutBuffer, fadeFrames, sampleCount)
@@ -730,7 +735,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         }
                     }
                     else {
-                        if (processingBypassed) floatBuffer.copyInto(floatOutBuffer, endIndex = sampleCount) else {
+                        if (handoff.silence(floatOutBuffer, sampleCount)) {
+                            // No native control or processing wait on this buffer.
+                        } else if (processingBypassed) floatBuffer.copyInto(floatOutBuffer, endIndex = sampleCount) else {
                             engine.processFloat(floatBuffer, floatOutBuffer, 0, sampleCount)
                             darwinEngine?.let { darwin ->
                                 darwin.processFloat(floatOutBuffer, darwinFloatOutBuffer, 0, sampleCount)
@@ -749,21 +756,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                     val bufferDurationNanos = sampleCount / 2 * 1_000_000_000.0 / sampleRate
                     processingLoad = updateProcessingLoad(processingLoad, processingElapsedNanos, bufferDurationNanos)
-                    if (isProcessorDisposing) {
-                        val abandonedEngine = darwinUpdate?.engine
-                        if (abandonedEngine != null)
-                            retireDarwinEngine(abandonedEngine)
-                        break
-                    }
+                    if (isProcessorDisposing) break
 
-                    if (fadingOut) {
-                        if (darwinUpdate != null)
-                            commitDarwinUpdate(darwinUpdate)
-                        bypassUpdate?.let { processingBypassed = it }
-                        fadeInNextBuffer = true
-                    } else if (fadingIn) {
-                        fadeInNextBuffer = false
-                    }
+                    if (darwinUpdate != null || waitingForHandoff) {
+                        val result = handoff.attempt(::tryCommitDarwinUpdate) { stale ->
+                            stale.engine?.let(::retireDarwinEngine)
+                        }
+                        fadeInNextBuffer = result != DarwinCommitResult.BUSY
+                    } else if (fadingOut) fadeInNextBuffer = true
+                    else if (fadingIn) fadeInNextBuffer = false
+                    bypassUpdate?.let { processingBypassed = it }
 
                     SystemClock.elapsedRealtime().let { now ->
                         if (now - lastStatusUpdate >= STATUS_UPDATE_INTERVAL_MS) {
@@ -792,12 +794,17 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     if(track.state == AudioTrack.STATE_INITIALIZED &&
                         track.playState != AudioTrack.PLAYSTATE_STOPPED) track.stop()
                 }
-                recorder.release()
-                track.release()
-                darwinEngine?.close()
-                darwinEngine = null
-                if (recorderThread === Thread.currentThread())
-                    recorderThread = null
+                runCatching { recorder.release() }
+                runCatching { track.release() }
+                try {
+                    handoff.abandon()?.engine?.close()
+                } finally {
+                    try { darwinEngine?.close() }
+                    finally {
+                        darwinEngine = null
+                        if (recorderThread === Thread.currentThread()) recorderThread = null
+                    }
+                }
             }
         }
         recorderThread = thread
@@ -1068,6 +1075,32 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         requestDarwinPreferenceSync()
         if (previous != null)
             retireDarwinEngine(previous!!)
+    }
+
+    /** Capture-only path: all admissions try once; incoming engine is already configured. */
+    private fun tryCommitDarwinUpdate(update: DarwinUpdate): DarwinCommitResult {
+        var previous: JamesDspLocalEngine? = null
+        val result = darwinRequests.tryCommit(update.config) {
+            when (engine.tryDarwinHandoff(update.engine != null,
+                update.engine != null && update.config.harmonic > 0f,
+                update.outputConfig.threshold, update.outputConfig.release, update.outputConfig.postGain)) {
+                0 -> DarwinCommitResult.BUSY
+                1 -> {
+                    previous = darwinEngine
+                    darwinEngine = update.engine
+                    activeDarwinConfig = update.config
+                    activeDarwinHeadroomDb = update.headroomDb
+                    activeDarwinFirLatencySamples = update.firLatencySamples
+                    DarwinCommitResult.APPLIED
+                }
+                else -> DarwinCommitResult.FAILED
+            }
+        }
+        if (result == DarwinCommitResult.APPLIED) {
+            requestDarwinPreferenceSync()
+            previous?.let(::retireDarwinEngine)
+        }
+        return result
     }
 
     /**
