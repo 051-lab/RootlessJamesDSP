@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <future>
 #include <cstring>
+#include <vector>
 extern "C" {
 #include "jdsp_header.h"
 #include "Effects/liveprogRuntime.h"
@@ -21,11 +22,41 @@ int main(int argc,char** argv) {
         JLimiterSetEnabled(dsp,0);
         LiveProgCandidate* candidate=nullptr;LiveProgDiagnostic diagnostic{};
         CHECK(LiveProgRuntimePrepareWithDiagnostic(runtime,0,
-            "@init\ngain=.5;\n@slider\ncoefficient=gain;\n@block\nactive_gain=coefficient;\n@sample\nspl0*=active_gain;spl1*=active_gain;",
+            "@init\nobserved_rate=srate;gain=.5;\n@slider\ncoefficient=gain;\n@block\nactive_gain=coefficient;\n@sample\nspl0*=active_gain;spl1*=active_gain;",
             &candidate,&diagnostic)==LIVEPROG_RUNTIME_OK);
         CHECK(LiveProgRuntimePublish(runtime,&candidate)==LIVEPROG_RUNTIME_OK);
         CHECK(LiveProgRuntimeSetEnabled(runtime,0,1)==LIVEPROG_RUNTIME_OK);
     }));
+    // Exercise the production session around the same serialized core controls as JNI.
+    // Revisit 96 kHz under both policies, then return to the original format.
+    struct Format { float rate; int direct; size_t frames; };
+    for (const auto format : {Format{96000,1,257}, Format{96000,0,31},
+                              Format{22050,0,193}, Format{44100,1,17},
+                              Format{48000,0,64}}) {
+        CHECK(caller->withControl([&](dspsys* dsp,LiveProgRuntime*) {
+            JamesDSPSetDirectSampleRate(dsp,format.direct);
+            JamesDSPSetSampleRate(dsp,format.rate,1);
+            JamesDSPSetBlockSize(dsp,format.frames);
+            CHECK(dsp->trueSampleRate==format.rate);
+            CHECK(dsp->directSampleRate==format.direct);
+            CHECK(bool(dsp->enableASRC)==(!format.direct && (format.rate<44100 || format.rate>48000)));
+            CHECK(dsp->blockSize==format.frames && dsp->blockSizeMax>=format.frames);
+            JLimiterSetEnabled(dsp,0);
+        }));
+        std::vector<float> source(format.frames*2,.5f), result(format.frames*2+2,0);
+        result[format.frames*2]=123;result[format.frames*2+1]=456;
+        // Allow the real ASRC filter to settle before checking its DC gain.
+        for (int block=0;block<64;++block)
+            CHECK(caller->tryProcess(PcmFormat::F32,source.data(),result.data(),format.frames));
+        for(size_t i=0;i<format.frames*2;++i)
+            CHECK(std::fabs(result[i]-(wrongGain?.125f:.25f))<.001f);
+        CHECK(result[format.frames*2]==123 && result[format.frames*2+1]==456);
+        CHECK(caller->withControl([](dspsys* dsp,LiveProgRuntime* runtime) {
+            float initializedRate=0;
+            CHECK(LiveProgRuntimeGetVariable(runtime,0,"observed_rate",&initializedRate)==LIVEPROG_RUNTIME_OK);
+            CHECK(initializedRate==dsp->fs);
+        }));
+    }
     auto preparation=caller->preparation();CHECK(preparation);
     std::promise<void> controlStarted,controlEntered,releaseControl;
     auto started=controlStarted.get_future(),entered=controlEntered.get_future();
