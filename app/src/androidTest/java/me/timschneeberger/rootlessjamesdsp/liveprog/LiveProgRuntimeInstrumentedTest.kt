@@ -1,5 +1,8 @@
 package me.timschneeberger.rootlessjamesdsp.liveprog
 
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import me.timschneeberger.rootlessjamesdsp.interop.liveprog.*
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
@@ -210,6 +213,54 @@ class LiveProgRuntimeInstrumentedTest {
             assertStereoBlock(output, 0.5f, 0.5f)
         } finally {
             JamesDspWrapper.free(handle)
+        }
+    }
+
+    /** Uses the same owned worker/JNI adapter as LocalEngine, without opening audio devices. */
+    @Test
+    fun ownedWorkerPreservesLastValidAndFrozenReloadAcrossRestart() {
+        repeat(3) { restart ->
+            val handle = JamesDspWrapper.alloc(RecordingCallbacks())
+            assertNotEquals(0L, handle)
+            val results = LinkedBlockingQueue<LiveprogResult>()
+            val worker = LiveprogCoordinator(JamesDspWrapper.liveprogOwnedCandidateAdapter(handle),
+                { results.add(it) })
+            try {
+                assertTrue(JamesDspWrapper.setLimiterEnabled(handle, false))
+                JamesDspWrapper.setSamplingRate(handle, 48_000f, false)
+                fun load(source: String, terminal: LiveprogTerminal) {
+                    val bytes = source.toByteArray(Charsets.UTF_8)
+                    val token = "document-$restart"
+                    val request = worker.submit(bytes, "/worker-test.eel", true, token)
+                    val result = results.poll(10, TimeUnit.SECONDS)
+                        ?: throw AssertionError("Worker completion timed out")
+                    assertEquals(request, result.requestId)
+                    assertEquals(handle, result.generation)
+                    assertEquals(token, result.documentToken)
+                    assertTrue(bytes.contentEquals(result.source))
+                    assertEquals(terminal, result.terminal)
+                }
+                fun output(expected: Float) {
+                    val out = FloatArray(16)
+                    JamesDspWrapper.processFloat(handle, FloatArray(16) { 0.5f }, out)
+                    assertStereoBlock(out, expected, expected)
+                }
+                fun script(gain: String) = "@init\ngain=$gain;\n@slider\ncoefficient=gain;\n@block\nactive_gain=coefficient;\n@sample\nspl0*=active_gain;spl1*=active_gain;"
+                load(script(".5"), LiveprogTerminal.PUBLISHED)
+                output(.25f)
+                load("@sample\nspl0 = ;", LiveprogTerminal.FAILED)
+                output(.25f)
+                assertEquals(LiveprogControlStatus.APPLIED,
+                    worker.setFrozen(true).get(10, TimeUnit.SECONDS).status)
+                load(script(".25"), LiveprogTerminal.PUBLISHED)
+                output(.5f)
+                assertEquals(LiveprogControlStatus.APPLIED,
+                    worker.setFrozen(false).get(10, TimeUnit.SECONDS).status)
+                output(.125f)
+            } finally {
+                worker.close()
+                worker.close() // Idempotence also covers owned native release.
+            }
         }
     }
 
