@@ -86,4 +86,34 @@ class EngineControlAccessTest {
         } finally { release.countDown(); executor.shutdownNow(); assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS)) }
     }
 
+    @Test(timeout = 15000) fun tryControlReturnsBusyWithoutWaitingForOrdinaryControl() {
+        val pcm = Any(); val access = EngineControlAccess(pcm) { 123L }
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val held = executor.submit<Int> { access.withHandle(-1) {
+                entered.countDown(); check(release.await(5, TimeUnit.SECONDS)); 1
+            } }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val attempt = executor.submit<Int> { access.tryWithHandle(0, -1) { error("Busy control entered") } }
+            assertEquals(0, attempt.get(1, TimeUnit.SECONDS))
+            release.countDown(); assertEquals(1, held.get(5, TimeUnit.SECONDS))
+            assertEquals(1, access.tryWithHandle(0, -1) { assertTrue(access.isHeldByCurrentThread); 1 })
+        } finally { release.countDown(); executor.shutdownNow(); assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS)) }
+    }
+
+    @Test(timeout = 15000) fun tryControlUsesVolatileIdentityWithoutWaitingForPcmMonitor() {
+        val pcm = Any(); val identity = java.util.concurrent.atomic.AtomicLong(123L)
+        val access = EngineControlAccess(pcm, identity::get)
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            synchronized(pcm) {
+                val attempt = executor.submit<Long> { access.tryWithHandle(0L, -1L) { it } }
+                assertEquals(123L, attempt.get(1, TimeUnit.SECONDS))
+            }
+            identity.set(0)
+            assertEquals(-1L, access.tryWithHandle(0L, -1L) { error("Retired control entered") })
+        } finally { executor.shutdownNow(); assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS)) }
+    }
+
 }

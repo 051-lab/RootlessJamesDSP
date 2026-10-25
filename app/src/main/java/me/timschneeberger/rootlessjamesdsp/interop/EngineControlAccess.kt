@@ -1,15 +1,27 @@
 package me.timschneeberger.rootlessjamesdsp.interop
 
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
 /** Serialize control callers without holding the PCM monitor during native work. */
 internal class EngineControlAccess(private val processingMonitor: Any, private val readHandle: () -> Long) {
-    private val controlMonitor = Any()
-    val isHeldByCurrentThread get() = Thread.holdsLock(controlMonitor)
+    private val controlMonitor = ReentrantLock()
+    val isHeldByCurrentThread get() = controlMonitor.isHeldByCurrentThread
 
-    fun <T> withHandle(fallback: T, block: (Long) -> T): T = synchronized(controlMonitor) {
+    fun <T> withHandle(fallback: T, block: (Long) -> T): T = controlMonitor.withLock {
         val handle = synchronized(processingMonitor) { readHandle() }
         // The snapshot is an identity, not a lifetime lease. Each native entrypoint must
         // acquire its registry lease; retirement rejects late calls and drains admitted ones.
         if (handle == 0L) fallback else block(handle)
+    }
+
+    /** Requires a volatile/atomic identity provider. Never acquires the PCM monitor or waits. */
+    fun <T> tryWithHandle(busy: T, closed: T, block: (Long) -> T): T {
+        if (!controlMonitor.tryLock()) return busy
+        try {
+            val handle = readHandle()
+            return if (handle == 0L) closed else block(handle)
+        } finally { controlMonitor.unlock() }
     }
 
     /** Commit only short Kotlin metadata/notifications; never wait on native control here. */

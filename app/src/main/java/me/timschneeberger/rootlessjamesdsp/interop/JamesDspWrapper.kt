@@ -19,6 +19,10 @@ object JamesDspWrapper {
     // Serialized control worker only; returns dropped stdout messages.
     external fun drainLiveprogOutput(self: JamesDspHandle): Long
 
+    // One nonblocking registry/control admission. OK=1, BUSY=0, invalid=-1, rejected=-4.
+    external fun tryDarwinHandoff(self: JamesDspHandle, external: Boolean, harmonics: Boolean,
+        threshold: Float, release: Float, gain: Float): Int
+
     // Serialized LiveProg control worker. IDs remain owned until publish OK or discard.
     external fun prepareLiveprogCandidate(self: JamesDspHandle, source: ByteArray): LiveprogNativePrepared
     external fun prepareLiveprogCandidateWithParameters(self: JamesDspHandle, source: ByteArray,

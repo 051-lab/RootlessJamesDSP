@@ -489,6 +489,30 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
     env->ReleaseFloatArrayElements(outputObj, output, 0);
 }
 
+// Bounded handoff bundle: no Java callbacks, source execution, allocation or reclamation.
+extern "C" JNIEXPORT jint JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_tryDarwinHandoff(
+    JNIEnv*,jobject,jlong self,jboolean external,jboolean harmonics,
+    jfloat threshold,jfloat release,jfloat gain) {
+    if(!std::isfinite(threshold)||!std::isfinite(release)||!std::isfinite(gain)||(!external&&harmonics))
+        return LIVEPROG_RUNTIME_REJECTED;
+    if(self<=0)return LIVEPROG_RUNTIME_INVALID;
+    auto wrapper=wrapperRegistry.acquire(static_cast<uint64_t>(self),true);
+    // A missed nonblocking registry admission and a retired identity both require caller recheck.
+    if(!wrapper)return LIVEPROG_RUNTIME_BUSY;
+    auto control=wrapper->session->tryControl();
+    if(!control)return LIVEPROG_RUNTIME_BUSY;
+    auto* dsp=control.dsp();
+    if(external) {
+        Convolver1DDisable(dsp);
+        if(harmonics)VacuumTubeDisable(dsp);
+    }
+    JLimiterSetCoefficients(dsp,threshold,release);
+    JamesDSPSetPostGain(dsp,external?0.f:gain);
+    JLimiterSetEnabled(dsp,!external);
+    return LIVEPROG_RUNTIME_OK;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLimiter(JNIEnv *env, jobject obj, jlong self, jfloat threshold, jfloat release)
 {

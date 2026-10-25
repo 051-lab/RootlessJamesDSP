@@ -14,7 +14,7 @@ class JamesDspLocalEngine(
     callbacks: JamesDspWrapper.JamesDspCallbacks? = null,
     private val reportSampleRate: Boolean = true,
 ) : JamesDspBaseEngine(context, callbacks, reportSampleRate) {
-    private var handle: JamesDspHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
+    @Volatile private var handle: JamesDspHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
     private val liveprogControl = JamesDspWrapper.liveprogOwnedCandidateAdapter(handle).let { native ->
         try {
             LiveprogCoordinator(native,
@@ -37,6 +37,12 @@ class JamesDspLocalEngine(
 
     private fun <T> withHandle(fallback: T, block: (JamesDspHandle) -> T): T =
         controlAccess.withHandle(fallback, block)
+
+    /** Opt-in bounded native bundle; capture-loop retry/metadata ownership is handled by its caller. */
+    fun tryDarwinHandoff(external: Boolean, harmonics: Boolean,
+        threshold: Float, release: Float, gain: Float): Int = controlAccess.tryWithHandle(0, -1) {
+        JamesDspWrapper.tryDarwinHandoff(it, external, harmonics, threshold, release, gain)
+    }
 
     override var sampleRate: Float
         set(value) {
