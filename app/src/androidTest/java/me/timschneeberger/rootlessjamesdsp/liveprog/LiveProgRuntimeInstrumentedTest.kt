@@ -245,7 +245,7 @@ class LiveProgRuntimeInstrumentedTest {
                     JamesDspWrapper.processFloat(handle, FloatArray(16) { 0.5f }, out)
                     assertStereoBlock(out, expected, expected)
                 }
-                fun script(gain: String) = "@init\ngain=$gain;\n@slider\ncoefficient=gain;\n@block\nactive_gain=coefficient;\n@sample\nspl0*=active_gain;spl1*=active_gain;"
+                fun script(gain: String) = "@init\nobserved_rate=srate;gain=$gain;\n@slider\ncoefficient=gain;\n@block\nactive_gain=coefficient;\n@sample\nspl0*=active_gain;spl1*=active_gain;"
                 load(script(".5"), LiveprogTerminal.PUBLISHED)
                 output(.25f)
                 load("@sample\nspl0 = ;", LiveprogTerminal.FAILED)
@@ -257,6 +257,28 @@ class LiveProgRuntimeInstrumentedTest {
                 assertEquals(LiveprogControlStatus.APPLIED,
                     worker.setFrozen(false).get(10, TimeUnit.SECONDS).status)
                 output(.125f)
+                for ((rate, direct, frames) in listOf(
+                    Triple(96_000f, true, 257), Triple(96_000f, false, 31),
+                    Triple(22_050f, false, 193), Triple(44_100f, true, 17),
+                    Triple(48_000f, false, 64))) {
+                    if (direct) JamesDspWrapper.setDirectSamplingRate(handle, rate, true)
+                    else JamesDspWrapper.setSamplingRate(handle, rate, true)
+                    assertTrue(JamesDspWrapper.setBlockSize(handle, frames))
+                    assertTrue(JamesDspWrapper.setLimiterEnabled(handle, false))
+                    val input = FloatArray(frames * 2) { .5f }
+                    val out = FloatArray(input.size)
+                    repeat(64) { JamesDspWrapper.processFloat(handle, input, out) }
+                    for (sample in out) assertEquals(.125f, sample, .001f)
+                    val snapshot = worker.requestVariables().get(10, TimeUnit.SECONDS)
+                    assertEquals(LiveprogControlStatus.SNAPSHOT, snapshot.status)
+                    val effectiveRate = when {
+                        direct || rate in 44_100f..48_000f -> rate
+                        rate == 22_050f -> 44_100f
+                        else -> 48_000f
+                    }
+                    assertEquals(effectiveRate,
+                        snapshot.variables.single { it.name == "observed_rate" }.value, 0f)
+                }
             } finally {
                 worker.close()
                 worker.close() // Idempotence also covers owned native release.
