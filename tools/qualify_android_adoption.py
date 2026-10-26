@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_REPO = ROOT / 'app/src/main/cpp/libjamesdsp'
@@ -54,6 +55,26 @@ def check_compile_commands(commands, core):
 def check_symbols(symbols):
     if re.search(r'ForTests|StateProbe_|JDSP_TEST_HOOKS|JDSP_ANDROID_TEST_PROBES', symbols):
         raise ValueError('test-only symbol in ordinary native library')
+
+
+def check_artifact_hash(path, expected):
+    if not re.fullmatch(r'[0-9a-f]{64}', expected):
+        raise ValueError('invalid expected SHA256')
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected:
+        raise ValueError(f'artifact SHA256 mismatch: {path}')
+
+
+def check_apk_libraries(apk, expected_abis):
+    libraries = {'libjamesdsp.so', 'libjamesdsp-wrapper.so',
+                 'libjdspimprestoolbox.so', 'libcrashlytics-connector.so'}
+    expected = {f'lib/{abi}/{name}' for abi in expected_abis for name in libraries}
+    if not expected:
+        raise ValueError('no expected ABI inventory')
+    with zipfile.ZipFile(apk) as archive:
+        actual = [name for name in archive.namelist() if name.startswith('lib/') and name.endswith('.so')]
+        if set(actual) != expected or len(actual) != len(expected):
+            raise ValueError('APK native ABI/library inventory mismatch or duplicate')
+    return sorted(actual)
 
 
 def build(mode, abi, output):
