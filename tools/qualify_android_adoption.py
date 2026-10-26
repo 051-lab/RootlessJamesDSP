@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and verify ordinary Android native libraries; no device execution."""
+"""Qualify NDK builds, native host scenarios, or explicitly selected Android tests."""
 import argparse
 from collections import Counter
 import hashlib
@@ -108,14 +108,165 @@ def build(mode, abi, output):
     return report
 
 
+def source_identity():
+    """Keep exact tracked inputs, including uncommitted runner/test changes."""
+    def git(*args, cwd=ROOT):
+        return subprocess.check_output(['git', *args], cwd=cwd, timeout=20).decode().strip()
+    revision = git('rev-parse', 'HEAD', cwd=CORE_REPO)
+    check_core_identity(revision)
+    if git('status', '--porcelain', cwd=CORE_REPO):
+        raise ValueError('dirty core cannot qualify')
+    files = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT, timeout=20).decode().split('\0')
+    inputs = {}
+    for name in files:
+        path = ROOT / name
+        if path.is_file() and (name.startswith(('tools/', 'tests/', 'app/src/')) or name.endswith(('.gradle', '.gradle.kts'))):
+            inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {'android_revision': git('rev-parse', 'HEAD'), 'source_status': git('status', '--porcelain'),
+            'core_revision': revision, 'source_sha256': inputs}
+
+
+def execute(report, output, argv, timeout=600, env=None):
+    """Record timeout/failure and its output before raising; never silently retry."""
+    index = len(report['commands'])
+    log = output / f'command-{index}.log'
+    entry = {'argv': list(map(str, argv)), 'log': str(log), 'timeout_seconds': timeout}
+    report['commands'].append(entry)
+    try:
+        with log.open('w') as handle:
+            result = subprocess.run(entry['argv'], cwd=ROOT, env=env, stdout=handle,
+                                    stderr=subprocess.STDOUT, timeout=timeout)
+        entry['exit_code'] = result.returncode
+    except subprocess.TimeoutExpired:
+        entry['timed_out'] = True
+        raise
+    finally:
+        if log.exists():
+            entry['sha256'] = hashlib.sha256(log.read_bytes()).hexdigest()
+    if result.returncode:
+        raise ValueError(f'command failed ({result.returncode}); inspect {log}')
+    return log.read_text()
+
+
+def finish_report(output, report):
+    (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
+    return report
+
+
+def native(mode, output):
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    report = {'stage': 'native', 'mode': mode, 'status': 'running', 'commands': [],
+              'android_execution': False, 'coverage': 'host production session/JNI fixture/shared core; no Android VM'}
+    try:
+        report.update(source_identity())
+        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:halt_on_error=1',
+                   UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
+        folder = output / 'build'
+        execute(report, output, ['cmake', '-S', ROOT / 'tests/native', '-B', folder,
+                                 '-DCMAKE_BUILD_TYPE=' + mode, '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
+                                 '-DJDSP_ENABLE_SANITIZERS=ON'], env=env)
+        execute(report, output, ['cmake', '--build', folder, '--parallel', '4'], env=env)
+        result = execute(report, output, ['ctest', '--test-dir', folder, '--output-on-failure',
+                                         '--timeout', '60', '--no-tests=error'], env=env)
+        if not re.search(r'100% tests passed, 0 tests failed out of [1-9]\d*', result):
+            raise ValueError('missing positive full-suite result')
+        report['binaries'] = [{'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+                              for path in sorted(folder.glob('android_*')) if path.is_file() and os.access(path, os.X_OK)]
+        final_identity = source_identity()
+        def native_inputs(identity):
+            return (identity.get('core_revision'),
+                    {name: digest for name, digest in identity.get('source_sha256', {}).items()
+                     if name.startswith(('tests/native/', 'app/src/main/cpp/', 'tools/'))})
+        if native_inputs(report) != native_inputs(final_identity):
+            raise ValueError('native inputs changed during qualification')
+        report['inputs_unchanged'] = True
+        report['status'] = 'pass'
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        report.update(status='fail', error=str(error))
+    return finish_report(output, report)
+
+
+def require_device(listing, serial):
+    if not serial:
+        raise ValueError('explicit --serial required; discovery does not select a device')
+    matches = [line.split() for line in listing.splitlines() if line.split() and line.split()[0] == serial]
+    if len(matches) != 1 or len(matches[0]) < 2 or matches[0][1] != 'device':
+        raise ValueError(f'explicit device {serial!r} is not uniquely reachable/authorized')
+    return serial
+
+
+def check_instrumentation(text):
+    if (not re.search(r'\bOK \([1-9]\d* tests?\)', text)
+            or not re.search(r'^INSTRUMENTATION_CODE: -1\s*$', text, re.M)
+            or re.search(r'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_STATUS_CODE: -[12]\b', text)):
+        raise ValueError('instrumentation did not report a positive, successful test run')
+
+
+def device(output, serial, run_instrumentation, app_apk, test_apk):
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    report = {'stage': 'device', 'status': 'unexecuted', 'commands': [], 'serial': serial,
+              'android_execution': False, 'coverage': 'device discovery only until explicitly requested instrumentation'}
+    try:
+        report.update(source_identity())
+        sdk = Path(os.environ.get('ANDROID_SDK_ROOT', str(Path.home() / 'Android/Sdk')))
+        adb = sdk / 'platform-tools/adb'
+        listing = execute(report, output, [adb, 'devices', '-l'], timeout=20)
+        require_device(listing, serial)
+        if not run_instrumentation:
+            report['reason'] = 'device reachable; instrumentation not requested; no installation performed'
+            return finish_report(output, report)
+        # Verify the installed packages against caller-supplied candidate artifacts.
+        # No install, uninstall, force-stop or audio routing command is issued here.
+        for package, expected, label in (
+                ('me.timschneeberger.rootlessjamesdsp.rjdsp.debug', app_apk, 'app'),
+                ('me.timschneeberger.rootlessjamesdsp.rjdsp.debug.test', test_apk, 'test')):
+            if expected is None or not Path(expected).is_file():
+                raise ValueError('instrumentation requires existing --app-apk and --test-apk candidate files')
+            paths = execute(report, output, [adb, '-s', serial, 'shell', 'pm', 'path', package], timeout=20)
+            paths = [line.removeprefix('package:').strip() for line in paths.splitlines() if line.startswith('package:')]
+            if len(paths) != 1:
+                raise ValueError(f'{package}: require one installed APK matching the supplied candidate')
+            pulled = output / (label + '-installed.apk')
+            execute(report, output, [adb, '-s', serial, 'pull', paths[0], pulled], timeout=60)
+            digest = hashlib.sha256(Path(expected).read_bytes()).hexdigest()
+            if hashlib.sha256(pulled.read_bytes()).hexdigest() != digest:
+                raise ValueError(f'{package}: installed APK differs from supplied candidate')
+            report[label + '_apk_sha256'] = digest
+        report['android_execution'] = True
+        report['coverage'] = 'owned worker/JNI instrumented lifecycle; no service capture or listening claim'
+        result = execute(report, output, [adb, '-s', serial, 'shell', 'am', 'instrument', '-w', '-r',
+                         '-e', 'class', 'me.timschneeberger.rootlessjamesdsp.liveprog.LiveProgRuntimeInstrumentedTest',
+                         'me.timschneeberger.rootlessjamesdsp.rjdsp.debug.test/androidx.test.runner.AndroidJUnitRunner'], timeout=300)
+        check_instrumentation(result)
+        report['status'] = 'pass'
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        report.update(status='fail' if run_instrumentation else 'unexecuted', error=str(error))
+    return finish_report(output, report)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--stage', choices=['build'], required=True)
-    parser.add_argument('--mode', choices=['Debug', 'Release'], required=True)
-    parser.add_argument('--abi', choices=ABIS, required=True)
+    parser.add_argument('--stage', choices=['build', 'native', 'device'], required=True)
+    parser.add_argument('--mode', choices=['Debug', 'Release'])
+    parser.add_argument('--abi', choices=ABIS)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--serial', default='')
+    parser.add_argument('--run-instrumentation', action='store_true')
+    parser.add_argument('--app-apk', type=Path)
+    parser.add_argument('--test-apk', type=Path)
     args = parser.parse_args()
-    report = build(args.mode, args.abi, args.output)
+    if args.stage in ('build', 'native') and not args.mode:
+        parser.error('--mode is required for build/native')
+    if args.stage == 'build' and not args.abi:
+        parser.error('--abi is required for build')
+    if args.stage == 'build':
+        report = build(args.mode, args.abi, args.output)
+    elif args.stage == 'native':
+        report = native(args.mode, args.output)
+    else:
+        report = device(args.output, args.serial, args.run_instrumentation, args.app_apk, args.test_apk)
     print(report['status'], report.get('error', ''), flush=True)
     return int(report['status'] != 'pass')
 

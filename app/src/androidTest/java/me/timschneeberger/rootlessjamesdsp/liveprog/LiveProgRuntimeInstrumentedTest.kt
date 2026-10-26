@@ -1,9 +1,16 @@
 package me.timschneeberger.rootlessjamesdsp.liveprog
 
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import me.timschneeberger.rootlessjamesdsp.interop.liveprog.*
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import me.timschneeberger.rootlessjamesdsp.interop.JamesDspLocalEngine
+import me.timschneeberger.rootlessjamesdsp.service.DarwinAudioHandoff
+import me.timschneeberger.rootlessjamesdsp.service.DarwinRequestGate
+import me.timschneeberger.rootlessjamesdsp.service.DarwinCommitResult
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspWrapper
 import me.timschneeberger.rootlessjamesdsp.model.ProcessorMessage
 import org.junit.Assert.assertEquals
@@ -286,6 +293,180 @@ class LiveProgRuntimeInstrumentedTest {
         }
     }
 
+    @Test
+    fun localEngineLoadsOriginalFileSeedsOverridesAndDrainsClose() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = File.createTempFile("task6-local-", ".eel", context.cacheDir)
+        val callbacks = RecordingCallbacks()
+        val engine = JamesDspLocalEngine(context, callbacks, reportSampleRate = false)
+        fun barrier() = engine.requestEelVariables().get(10, TimeUnit.SECONDS).also {
+            assertEquals(LiveprogControlStatus.SNAPSHOT, it.status)
+        }
+        fun output(expected: Float) {
+            val input = FloatArray(32) { .5f }
+            val out = FloatArray(34) { 123f }
+            engine.processFloat(input, out, 0, input.size)
+            for (sample in out.take(32)) assertEquals(expected, sample, .00001f)
+            assertEquals(123f, out[32], 0f); assertEquals(123f, out[33], 0f)
+        }
+        try {
+            engine.setDirectSamplingRate(48_000f)
+            assertTrue(engine.reserveProcessingFrames(16))
+            assertTrue(engine.setOutputLimiterEnabled(false))
+            val original = "gain:.5<0,1>Gain\r\n@init\r\nobserved_rate=srate;\r\n@slider\r\ncoefficient=gain;\r\n@block\r\nactive_gain=coefficient;\r\n@sample\r\nspl0*=active_gain;spl1*=active_gain;"
+            source.writeText(original)
+            assertTrue(engine.setLiveprog(true, source.absolutePath, "first-document"))
+            val first = callbacks.completions.poll(10, TimeUnit.SECONDS)
+                ?: throw AssertionError("LocalEngine completion timed out")
+            assertEquals(LiveprogTerminal.PUBLISHED, first.terminal)
+            assertEquals("first-document", first.submission.documentToken)
+            assertEquals(source.absolutePath, first.submission.path)
+            assertEquals(liveprogSourceHash(original.toByteArray()), first.submission.sourceHash)
+            output(.25f)
+            assertEquals(LiveprogControlStatus.APPLIED,
+                engine.updateLiveprogParameter("gain", .25f).get(10, TimeUnit.SECONDS).status)
+            output(.125f)
+            source.writeText("@sample\nspl0=;")
+            assertTrue(engine.setLiveprog(true, source.absolutePath, "bad-document"))
+            val failed = callbacks.completions.poll(10, TimeUnit.SECONDS)
+                ?: throw AssertionError("Failed reload completion timed out")
+            assertEquals(LiveprogTerminal.FAILED, failed.terminal)
+            output(.125f)
+            engine.freezeLiveprogExecution(true); barrier(); output(.5f)
+            source.writeText(original.replace("observed_rate=srate;", "gain=.75;observed_rate=srate;"))
+            assertTrue(engine.setLiveprog(true, source.absolutePath, "frozen-document"))
+            assertEquals(LiveprogTerminal.PUBLISHED,
+                callbacks.completions.poll(10, TimeUnit.SECONDS)?.terminal)
+            output(.5f)
+            engine.freezeLiveprogExecution(false); barrier(); output(.375f)
+        } finally {
+            engine.close(); engine.close(); source.delete()
+        }
+        output(.5f) // Detached LocalEngine copies input; no retired handle is reused.
+    }
+
+    @Test
+    fun actualAdapterDiscardsSupersededPreparedSourceOnAndroid() {
+        val handle = JamesDspWrapper.alloc(RecordingCallbacks())
+        val adapter = JamesDspWrapper.liveprogOwnedCandidateAdapter(handle)
+        val prepared = CountDownLatch(1); val release = CountDownLatch(1)
+        val results = LinkedBlockingQueue<LiveprogResult>()
+        var first = true
+        val held = object : LiveprogNative by adapter {
+            override fun prepare(source: ByteArray, initialParameters: List<LiveprogInitialParameter>): LiveprogPrepared {
+                val result = adapter.prepare(source, initialParameters)
+                if (first) {
+                    first = false; prepared.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+                return result
+            }
+        }
+        val worker = LiveprogCoordinator(held, { results.add(it) })
+        try {
+            assertTrue(JamesDspWrapper.setLimiterEnabled(handle, false))
+            val old = worker.submit("@sample\nspl0=.75;spl1=.75;".toByteArray(), "/old.eel", true)
+            assertTrue(prepared.await(10, TimeUnit.SECONDS))
+            val current = worker.submit("@sample\nspl0=.25;spl1=.25;".toByteArray(), "/current.eel", true)
+            release.countDown()
+            val stale = results.poll(10, TimeUnit.SECONDS) ?: error("Stale terminal missing")
+            assertEquals(old, stale.requestId); assertEquals(LiveprogTerminal.SUPERSEDED, stale.terminal)
+            val published = results.poll(10, TimeUnit.SECONDS) ?: error("Current terminal missing")
+            assertEquals(current, published.requestId); assertEquals(LiveprogTerminal.PUBLISHED, published.terminal)
+            val out = FloatArray(16)
+            JamesDspWrapper.processFloat(handle, FloatArray(16), out)
+            assertStereoBlock(out, .25f, .25f)
+        } finally { release.countDown(); worker.close() }
+    }
+
+    @Test
+    fun heldJavaCompletionAllowsAudioAndOrdersNextPublication() {
+        val handle = JamesDspWrapper.alloc(RecordingCallbacks())
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        val results = LinkedBlockingQueue<LiveprogResult>()
+        var first = true
+        val worker = LiveprogCoordinator(JamesDspWrapper.liveprogOwnedCandidateAdapter(handle), { result ->
+            if (first) {
+                first = false; entered.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+            results.add(result)
+        })
+        try {
+            assertTrue(JamesDspWrapper.setLimiterEnabled(handle, false))
+            worker.submit("@sample\nspl0=.25;spl1=.25;".toByteArray(), "/first.eel", true)
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            worker.submit("@sample\nspl0=.5;spl1=.5;".toByteArray(), "/second.eel", true)
+            val out = FloatArray(16)
+            JamesDspWrapper.processFloat(handle, FloatArray(16), out)
+            assertStereoBlock(out, .25f, .25f)
+            assertTrue(results.isEmpty())
+            release.countDown()
+            repeat(2) { assertEquals(LiveprogTerminal.PUBLISHED,
+                results.poll(10, TimeUnit.SECONDS)?.terminal) }
+            JamesDspWrapper.processFloat(handle, FloatArray(16), out)
+            assertStereoBlock(out, .5f, .5f)
+        } finally { release.countDown(); worker.close() }
+    }
+
+    @Test
+    fun twoOwnedEnginesDeliverStdoutToTheirActualJavaRecipients() {
+        val first = RecordingCallbacks(); val second = RecordingCallbacks()
+        val a = JamesDspWrapper.alloc(first); val b = JamesDspWrapper.alloc(second)
+        val resultsA = LinkedBlockingQueue<LiveprogResult>(); val resultsB = LinkedBlockingQueue<LiveprogResult>()
+        val workerA = LiveprogCoordinator(JamesDspWrapper.liveprogOwnedCandidateAdapter(a), { resultsA.add(it) })
+        val workerB = LiveprogCoordinator(JamesDspWrapper.liveprogOwnedCandidateAdapter(b), { resultsB.add(it) })
+        fun source(tag: String) = "@init\nprintf(\"$tag-init\");count=0;\n@sample\ncount==0?printf(\"$tag-audio\");count+=1;spl0*=.5;spl1*=.5;".toByteArray()
+        fun receive(callbacks: RecordingCallbacks, tag: String, phase: String) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (System.nanoTime() < deadline) {
+                val text = callbacks.outputs.poll(1, TimeUnit.SECONDS) ?: continue
+                assertTrue("Unexpected recipient output: $text", text.startsWith(tag))
+                if (text.contains(phase)) return
+            }
+            error("Missing $tag-$phase output")
+        }
+        try {
+            assertTrue(JamesDspWrapper.setLimiterEnabled(a, false)); assertTrue(JamesDspWrapper.setLimiterEnabled(b, false))
+            workerA.submit(source("first"), "/first.eel", true)
+            workerB.submit(source("second"), "/second.eel", true)
+            assertEquals(LiveprogTerminal.PUBLISHED, resultsA.poll(10, TimeUnit.SECONDS)?.terminal)
+            assertEquals(LiveprogTerminal.PUBLISHED, resultsB.poll(10, TimeUnit.SECONDS)?.terminal)
+            receive(first, "first", "init"); receive(second, "second", "init")
+            for (handle in listOf(a, b)) {
+                val out = FloatArray(16)
+                JamesDspWrapper.processFloat(handle, FloatArray(16) { .5f }, out)
+                assertStereoBlock(out, .25f, .25f)
+            }
+            receive(first, "first", "audio"); receive(second, "second", "audio")
+            workerA.close()
+            JamesDspWrapper.setSamplingRate(b, 44_100f, true)
+            val out = FloatArray(16)
+            JamesDspWrapper.processFloat(b, FloatArray(16) { .5f }, out)
+            assertStereoBlock(out, .25f, .25f)
+            receive(second, "second", "init")
+        } finally { workerA.close(); workerB.close() }
+    }
+
+    @Test
+    fun captureOwnershipProtocolRetainsBusyAndRetiresStaleOnAndroid() {
+        val gate = DarwinRequestGate(1)
+        val handoff = DarwinAudioHandoff<Int>()
+        val retired = mutableListOf<Int>()
+        handoff.offer(1)
+        assertEquals(DarwinCommitResult.BUSY,
+            handoff.attempt({ gate.tryCommit(it) { DarwinCommitResult.BUSY } }, retired::add))
+        val samples = floatArrayOf(.5f, .5f, 123f)
+        assertTrue(handoff.silence(samples, 2))
+        assertEquals(0f, samples[0], 0f); assertEquals(123f, samples[2], 0f)
+        gate.close()
+        assertEquals(DarwinCommitResult.STALE,
+            handoff.attempt({ gate.tryCommit(it) { error("Closed gate executed native commit") } }, retired::add))
+        assertEquals(listOf(1), retired)
+        assertEquals(null, handoff.abandon())
+        assertFalse(gate.request(2))
+    }
+
     private fun assertLoadResult(
         handle: Long,
         callbacks: RecordingCallbacks,
@@ -304,9 +485,12 @@ class LiveProgRuntimeInstrumentedTest {
     }
 
     private class RecordingCallbacks : JamesDspWrapper.JamesDspCallbacks {
+        val completions = LinkedBlockingQueue<LiveprogCompletion>()
+        override fun onLiveprogCompleted(completion: LiveprogCompletion) { completions.add(completion) }
         var resultCode: Int? = null
 
-        override fun onLiveprogOutput(message: String) = Unit
+        val outputs = LinkedBlockingQueue<String>()
+        override fun onLiveprogOutput(message: String) { outputs.add(message) }
         override fun onLiveprogExec(id: String) = Unit
         override fun onLiveprogResult(resultCode: Int, id: String, errorMessage: String?) {
             this.resultCode = resultCode
