@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import shutil
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -267,9 +268,206 @@ def device(output, serial, run_instrumentation, app_apk, test_apk):
     return finish_report(output, report)
 
 
+def check_package_identity(report, identity):
+    if (report.get('stage') != 'apk' or report.get('status') != 'pass'
+            or report.get('application') != 'RootlessJamesDSP'
+            or report.get('android_execution') is not False):
+        raise ValueError('not a successful normal RootlessJamesDSP package report')
+    for field in ('android_revision', 'core_revision', 'source_sha256'):
+        if not report.get(field) or report[field] != identity.get(field):
+            raise ValueError(f'package candidate mismatch: {field}')
+    check_core_identity(report['core_revision'])
+    if report.get('source_status') != '' or identity.get('source_status') != '':
+        raise ValueError('package qualification requires a clean candidate')
+
+
+def artifact(path):
+    path = Path(path).resolve()
+    return {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
+def inspect_packages(mode, output, report, sdk):
+    """Archive actual Gradle outputs and their native compilation evidence."""
+    lower = mode.lower()
+    folder = ROOT / 'app/build/outputs/apk/rootlessFdroid' / lower
+    destination = output / lower
+    destination.mkdir()
+    metadata_path = folder / 'output-metadata.json'
+    metadata = json.loads(metadata_path.read_text())
+    expected_id = ('me.timschneeberger.rootlessjamesdsp.rjdsp.debug' if mode == 'Debug'
+                   else 'me.timschneeberger.rootlessjamesdsp')
+    if metadata['applicationId'] != expected_id:
+        raise ValueError('unexpected package application ID')
+    result = {'mode': mode, 'application_id': expected_id, 'apks': [], 'native': [], 'caches': []}
+    signer = sorted(sdk.glob('build-tools/*/apksigner'))[-1]
+    aapt = signer.parent / 'aapt'
+    nm = sdk / 'ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm'
+    seen = set()
+    for entry in metadata['elements']:
+        filters = entry['filters']
+        if filters and (len(filters) != 1 or filters[0]['filterType'] != 'ABI'):
+            raise ValueError('unexpected APK filters')
+        abi = filters[0]['value'] if filters else 'universal'
+        if abi not in (*ABIS, 'universal') or abi in seen:
+            raise ValueError('duplicate or unexpected APK ABI')
+        seen.add(abi)
+        name = entry['outputFile']
+        if Path(name).name != name:
+            raise ValueError('APK output must be a basename')
+        source = folder / name
+        apk = destination / name
+        shutil.copy2(source, apk)
+        check_artifact_hash(apk, artifact(source)['sha256'])
+        check_apk_libraries(apk, ABIS if abi == 'universal' else [abi])
+        badging = execute(report, output, [aapt, 'dump', 'badging', apk], timeout=60)
+        package = re.search(r"package: name='([^']+)' versionCode='([^']+)' versionName='([^']+)'", badging)
+        if not package or package.groups() != (expected_id, str(entry['versionCode']), entry['versionName']):
+            raise ValueError('APK manifest differs from Gradle metadata')
+        signature_command = len(report['commands'])
+        signature = 'signed'
+        try:
+            execute(report, output, [signer, 'verify', '--verbose', apk], timeout=60)
+        except ValueError:
+            command = report['commands'][-1]
+            text = Path(command['log']).read_text()
+            if mode != 'Release' or command['exit_code'] != 1 or 'ERROR: Missing META-INF/MANIFEST.MF' not in text:
+                raise
+            signature = 'unsigned'
+        result['apks'].append(dict(artifact(apk), abi=abi, signature=signature,
+                                  installable=signature == 'signed', signature_command=signature_command,
+                                  version_code=entry['versionCode'], version_name=entry['versionName']))
+    if seen != {*ABIS, 'universal'}:
+        raise ValueError('missing ABI or universal APK')
+    universal = next(Path(a['path']) for a in result['apks'] if a['abi'] == 'universal')
+    with zipfile.ZipFile(universal) as archive:
+        for name in check_apk_libraries(universal, ABIS):
+            binary = destination / name
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.write_bytes(archive.read(name))
+            symbols = execute(report, output, [nm, '-D', '--defined-only', binary], timeout=60)
+            check_symbols(symbols)
+            if binary.name == 'libjamesdsp-wrapper.so' and 'Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_tryDarwinHandoff' not in symbols:
+                raise ValueError('required handoff JNI export missing')
+            result['native'].append(dict(artifact(binary), member=name))
+    cmake_mode = 'Debug' if mode == 'Debug' else 'RelWithDebInfo'
+    caches = list(ROOT.glob('app/.cxx/' + cmake_mode + '/*/*/CMakeCache.txt'))
+    if len(caches) != len(ABIS) or {p.parent.name for p in caches} != set(ABIS):
+        raise ValueError('native cache ABI inventory ambiguous or incomplete')
+    for cache in caches:
+        if 'JDSP_ANDROID_TEST_PROBES:BOOL=OFF' not in cache.read_text():
+            raise ValueError('ordinary native probes not OFF')
+        commands = cache.parent / 'compile_commands.json'
+        sources = check_compile_commands(json.loads(commands.read_text()), CORE)
+        saved = destination / 'native-inputs' / cache.parent.name
+        saved.mkdir(parents=True)
+        shutil.copy2(cache, saved / cache.name)
+        shutil.copy2(commands, saved / commands.name)
+        result['caches'].append({'abi': cache.parent.name, 'cache': artifact(saved / cache.name),
+                                 'compile_commands': artifact(saved / commands.name), 'compiled_sources': sources})
+    generated = list((ROOT / 'app/build/generated/source/buildConfig/rootlessFdroid' / lower).rglob('BuildConfig.java'))
+    if len(generated) != 1 or report['android_revision'][:7] not in generated[0].read_text():
+        raise ValueError('generated BuildConfig does not identify current candidate')
+    shutil.copy2(generated[0], destination / 'BuildConfig.java')
+    result['build_config'] = artifact(destination / 'BuildConfig.java')
+    shutil.copy2(metadata_path, destination / metadata_path.name)
+    result['metadata'] = artifact(destination / metadata_path.name)
+    return result
+
+
+def apk(output, allow_downloads=False):
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    report = {'stage': 'apk', 'status': 'running', 'application': 'RootlessJamesDSP',
+              'android_execution': False, 'commands': [], 'packages': {},
+              'scope': 'ordinary package inspection; device validation, release signing and final review tracked separately'}
+    try:
+        report.update(source_identity())
+        if report['source_status']:
+            raise ValueError('APK stage requires a clean committed candidate')
+        sdk = Path(os.environ.get('ANDROID_SDK_ROOT', str(Path.home() / 'Android/Sdk')))
+        command = [ROOT / 'gradlew', ':app:assembleRootlessFdroidDebug', ':app:assembleRootlessFdroidRelease', '--no-configuration-cache']
+        env = dict(os.environ, ANDROID_HOME=str(sdk))
+        try:
+            execute(report, output, command + ['--offline'], env=env)
+        except ValueError:
+            if not allow_downloads:
+                raise
+            execute(report, output, command, env=env)
+        for mode in ('Debug', 'Release'):
+            report['packages'][mode] = inspect_packages(mode, output, report, sdk)
+        report['status'] = 'pass'
+        check_package_identity(report, source_identity())
+    except (OSError, ValueError, IndexError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+        report.update(status='fail', error=str(error))
+    return finish_report(output, report)
+
+
+def verify_package_report(report, identity):
+    check_package_identity(report, identity)
+    if set(report.get('packages', {})) != {'Debug', 'Release'}:
+        raise ValueError('both ordinary package modes required')
+    allowed_unsigned = set()
+    for mode, package in report['packages'].items():
+        apks = package['apks']
+        if len(apks) != 5 or {a['abi'] for a in apks} != {*ABIS, 'universal'}:
+            raise ValueError('APK ABI inventory incomplete')
+        if len(package['native']) != 16 or len(package['caches']) != 4:
+            raise ValueError('native evidence inventory incomplete')
+        if {c['abi'] for c in package['caches']} != set(ABIS):
+            raise ValueError('native evidence ABI mismatch')
+        for a in apks:
+            check_artifact_hash(a['path'], a['sha256'])
+            check_apk_libraries(a['path'], ABIS if a['abi'] == 'universal' else [a['abi']])
+            if a['signature'] == 'unsigned' and mode == 'Release' and a['installable'] is False:
+                allowed_unsigned.add(a['signature_command'])
+            elif a['signature'] != 'signed' or a['installable'] is not True:
+                raise ValueError('invalid signing state')
+        for item in (package['build_config'], package['metadata'], *package['native']):
+            check_artifact_hash(item['path'], item['sha256'])
+        for cache in package['caches']:
+            for item in (cache['cache'], cache['compile_commands']):
+                check_artifact_hash(item['path'], item['sha256'])
+            if 'JDSP_ANDROID_TEST_PROBES:BOOL=OFF' not in Path(cache['cache']['path']).read_text():
+                raise ValueError('ordinary probes not OFF')
+            check_compile_commands(json.loads(Path(cache['compile_commands']['path']).read_text()), CORE)
+        universal = next(a for a in apks if a['abi'] == 'universal')
+        with zipfile.ZipFile(universal['path']) as archive:
+            for native in package['native']:
+                if hashlib.sha256(archive.read(native['member'])).hexdigest() != native['sha256']:
+                    raise ValueError('native evidence differs from packaged library')
+            for a in apks:
+                with zipfile.ZipFile(a['path']) as split:
+                    for member in check_apk_libraries(a['path'], ABIS if a['abi'] == 'universal' else [a['abi']]):
+                        if split.read(member) != archive.read(member):
+                            raise ValueError('split APK library differs from universal')
+    for i, command in enumerate(report['commands']):
+        check_artifact_hash(command['log'], command['sha256'])
+        if i in allowed_unsigned:
+            if command.get('exit_code') != 1 or 'ERROR: Missing META-INF/MANIFEST.MF' not in Path(command['log']).read_text():
+                raise ValueError('unsigned result evidence missing')
+        elif command.get('exit_code') != 0:
+            # Retain a failed offline attempt only when a successful online build followed.
+            if '--offline' not in command['argv'] or not any('assembleRootlessFdroidRelease' in str(c['argv']) and '--offline' not in c['argv'] and c.get('exit_code') == 0 for c in report['commands'][i + 1:]):
+                raise ValueError('unresolved command failure')
+
+
+def verify(output, report_path):
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    result = {'stage': 'verify', 'status': 'running', 'android_execution': False}
+    try:
+        report = json.loads(Path(report_path).read_text())
+        verify_package_report(report, source_identity())
+        result.update(status='pass', report=artifact(report_path), android_revision=report['android_revision'],
+                      application=report['application'], unsigned_release_count=sum(a['signature'] == 'unsigned' for a in report['packages']['Release']['apks']))
+    except (OSError, ValueError, IndexError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+        result.update(status='fail', error=str(error))
+    return finish_report(output, result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--stage', choices=['build', 'native', 'device'], required=True)
+    parser.add_argument('--stage', choices=['build', 'native', 'device', 'apk', 'verify'], required=True)
     parser.add_argument('--mode', choices=['Debug', 'Release'])
     parser.add_argument('--abi', choices=ABIS)
     parser.add_argument('--output', type=Path, required=True)
@@ -277,6 +475,8 @@ def main():
     parser.add_argument('--run-instrumentation', action='store_true')
     parser.add_argument('--app-apk', type=Path)
     parser.add_argument('--test-apk', type=Path)
+    parser.add_argument('--allow-downloads', action='store_true')
+    parser.add_argument('--report', type=Path)
     args = parser.parse_args()
     if args.stage in ('build', 'native') and not args.mode:
         parser.error('--mode is required for build/native')
@@ -286,6 +486,12 @@ def main():
         report = build(args.mode, args.abi, args.output)
     elif args.stage == 'native':
         report = native(args.mode, args.output)
+    elif args.stage == 'apk':
+        report = apk(args.output, args.allow_downloads)
+    elif args.stage == 'verify':
+        if not args.report:
+            parser.error('--report is required for verify')
+        report = verify(args.output, args.report)
     else:
         report = device(args.output, args.serial, args.run_instrumentation, args.app_apk, args.test_apk)
     print(report['status'], report.get('error', ''), flush=True)

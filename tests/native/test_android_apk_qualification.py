@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import zipfile
+from copy import deepcopy
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('qualification', ROOT / 'tools/qualify_android_adoption.py')
@@ -38,5 +39,22 @@ class ApkQualificationTest(unittest.TestCase):
             with self.assertRaises(ValueError): q.check_artifact_hash(path, expected)
             for bad in ('', 'not-a-hash'):
                 with self.assertRaises(ValueError): q.check_artifact_hash(path, bad)
+
+    def test_package_identity_rejects_dirty_changed_or_wrong_candidates(self):
+        identity = {'android_revision': 'a' * 40, 'source_status': '',
+                    'core_revision': q.QUALIFIED_CORE, 'source_sha256': {'source.kt': 'b' * 64}}
+        report = dict(identity, stage='apk', status='pass', application='RootlessJamesDSP',
+                      android_execution=False)
+        q.check_package_identity(report, identity)
+        for field, bad in [('android_revision', 'c' * 40), ('source_status', ' M source.kt'),
+                           ('core_revision', 'bad'), ('source_sha256', {}),
+                           ('status', 'fail'), ('stage', 'native'),
+                           ('application', 'RootlessJamesDSP-ViPER4Android-Edition'),
+                           ('android_execution', True)]:
+            changed = deepcopy(report); changed[field] = bad
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                q.check_package_identity(changed, identity)
+        with self.assertRaises(ValueError):
+            q.check_package_identity(report, dict(identity, source_status=' M source.kt'))
 
 if __name__ == '__main__': unittest.main()
