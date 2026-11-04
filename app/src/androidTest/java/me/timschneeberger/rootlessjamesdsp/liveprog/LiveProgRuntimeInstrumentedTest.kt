@@ -310,7 +310,13 @@ class LiveProgRuntimeInstrumentedTest {
             assertEquals(123f, out[32], 0f); assertEquals(123f, out[33], 0f)
         }
         try {
-            engine.setDirectSamplingRate(48_000f)
+            assertTrue(engine.setDirectSamplingRate(48_000f))
+            for (invalid in listOf(Float.NaN, Float.POSITIVE_INFINITY, .5f, Float.MAX_VALUE)) {
+                assertFalse(engine.setDirectSamplingRate(invalid))
+                assertEquals(48_000f, engine.sampleRate, 0f)
+                engine.sampleRate = invalid
+                assertEquals(48_000f, engine.sampleRate, 0f)
+            }
             assertTrue(engine.reserveProcessingFrames(16))
             assertTrue(engine.setOutputLimiterEnabled(false))
             val original = "gain:.5<0,1>Gain\r\n@init\r\nobserved_rate=srate;\r\n@slider\r\ncoefficient=gain;\r\n@block\r\nactive_gain=coefficient;\r\n@sample\r\nspl0*=active_gain;spl1*=active_gain;"

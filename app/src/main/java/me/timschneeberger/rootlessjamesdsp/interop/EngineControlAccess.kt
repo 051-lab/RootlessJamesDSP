@@ -16,6 +16,13 @@ internal class EngineControlAccess(private val processingMonitor: Any, @Publishe
         if (handle == 0L) fallback else block(handle)
     }
 
+    /** Configure outside PCM, then publish metadata only for an accepted, current native format. */
+    fun configureAndCommit(configure: (Long) -> Boolean, commit: () -> Unit): Boolean =
+        withHandle(false) { current ->
+            if (!configure(current)) false
+            else commitIfCurrent(current, false) { commit(); true }
+        }
+
     /** Requires a volatile/atomic identity provider. Never acquires the PCM monitor or waits. */
     inline fun <T> tryWithHandle(busy: T, closed: T, block: (Long) -> T): T {
         if (!controlMonitor.tryLock()) return busy

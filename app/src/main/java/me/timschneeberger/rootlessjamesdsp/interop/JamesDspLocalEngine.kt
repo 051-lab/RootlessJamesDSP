@@ -60,23 +60,17 @@ class JamesDspLocalEngine(
     fun reserveProcessingFrames(frames: Int): Boolean =
         frames > 0 && withHandle(false) { JamesDspWrapper.setBlockSize(it, frames) }
 
-    fun setDirectSamplingRate(value: Float) {
-        applySampleRate(value, direct = true)
-    }
+    fun setDirectSamplingRate(value: Float): Boolean = applySampleRate(value, direct = true)
 
-    private fun applySampleRate(value: Float, direct: Boolean) {
-        withHandle(Unit) { current ->
-            if (direct)
-                JamesDspWrapper.setDirectSamplingRate(current, value, false)
-            else
-                JamesDspWrapper.setSamplingRate(current, value, false)
-            controlAccess.commitIfCurrent(current, Unit) {
+    private fun applySampleRate(value: Float, direct: Boolean): Boolean =
+        controlAccess.configureAndCommit(
+            { current -> JamesDspWrapper.configureSamplingRate(current, value, direct) },
+            {
                 super.sampleRate = value
                 if (reportSampleRate)
                     context.sendLocalBroadcast(Intent(Constants.ACTION_SAMPLE_RATE_UPDATED))
             }
-        }
-    }
+        )
 
     init {
         if(BenchmarkManager.hasBenchmarksCached())

@@ -17,7 +17,8 @@ CORE_REPO = ROOT / 'app/src/main/cpp/libjamesdsp'
 CORE = CORE_REPO / 'Main/libjamesdsp/jni/jamesdsp/jdsp'
 QUALIFIED_CORE = '107045b9842cd00c296ae53df6949175da29d83d'
 UNSAFE = {'-Ofast', '-ffast-math', '-ffinite-math-only', '-funsafe-math-optimizations',
-          '-fassociative-math', '-freciprocal-math', '-fno-signed-zeros'}
+          '-fassociative-math', '-freciprocal-math', '-fno-signed-zeros',
+          '-fno-honor-nans', '-fno-honor-infinities', '-fapprox-func'}
 ABIS = ('armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64')
 
 
@@ -33,7 +34,9 @@ def check_compile_commands(commands, core):
         directory = Path(command['directory'])
         source = (directory / command['file']).resolve()
         args = command.get('arguments') or shlex.split(command['command'])
-        if any(arg in UNSAFE or arg.startswith(('-DJDSP_TEST_HOOKS', '-DJDSP_ANDROID_TEST_PROBES',
+        if any(arg in UNSAFE or (arg.startswith('-ffp-model=') and arg != '-ffp-model=strict')
+                 or (arg.startswith('-ffp-contract=') and arg != '-ffp-contract=off')
+                 or arg.startswith(('-DJDSP_TEST_HOOKS', '-DJDSP_ANDROID_TEST_PROBES',
                  '-D__FAST_MATH__', '-D__FINITE_MATH_ONLY__=1')) for arg in args):
             raise ValueError(f'unsafe or test-only compilation: {source}')
         if any(arg.startswith('@') for arg in args):

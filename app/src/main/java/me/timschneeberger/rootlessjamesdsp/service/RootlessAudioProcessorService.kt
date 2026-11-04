@@ -533,17 +533,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             else -> AudioFormat.ENCODING_PCM_FLOAT
         }
         val sampleRate = determineSamplingRate().coerceIn(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
-        processingSampleRate = sampleRate
-        processingBufferFrames = bufferFrames
-        if(engine.sampleRate.toInt() != sampleRate) {
+        if(engine.sampleRate.toInt() != sampleRate)
             Timber.d("Sampling rate changed to ${sampleRate}Hz")
-            engine.setDirectSamplingRate(sampleRate.toFloat())
+        if (!engine.setDirectSamplingRate(sampleRate.toFloat())) {
+            Timber.e("Unable to configure $sampleRate Hz DSP format")
+            stopSelf()
+            return
         }
         if (!engine.reserveProcessingFrames(bufferFrames)) {
             Timber.e("Unable to reserve $bufferFrames DSP frames")
             stopSelf()
             return
         }
+        processingSampleRate = sampleRate
+        processingBufferFrames = bufferFrames
         val darwinConfig = readDarwinConfig()
         darwinRequests.request(darwinConfig) { pendingDarwinUpdate.getAndSet(null) }?.engine?.close()
         val darwinUpdate = try {
@@ -1021,7 +1024,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         } else 1f
         val replacement = JamesDspLocalEngine(this, reportSampleRate = false)
         try {
-            replacement.setDirectSamplingRate(sampleRate.toFloat())
+            check(replacement.setDirectSamplingRate(sampleRate.toFloat()))
             check(replacement.reserveProcessingFrames(bufferFrames))
             check(replacement.setOutputControl(
                 outputConfig.threshold,

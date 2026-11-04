@@ -143,3 +143,12 @@ target_link_options(android_jni_darwin_handoff PRIVATE -Wl,--gc-sections)
 target_link_libraries(android_jni_darwin_handoff PRIVATE jdsp_android_stdout Threads::Threads)
 add_test(NAME android_jni_darwin_handoff COMMAND android_jni_darwin_handoff)
 set_tests_properties(android_jni_darwin_handoff PROPERTIES TIMEOUT 30)
+
+# Isolated hook-enabled fixture: ordinary Android builds never link this target.
+add_executable(android_jni_rate_acceptance jni_rate_acceptance_test.cpp "${wrapper}/LiveprogJni.cpp" "${wrapper}/DspGlobalMemory.cpp" "${wrapper}/AndroidDspSession.cpp" "${wrapper}/LiveprogCandidates.cpp")
+target_include_directories(android_jni_rate_acceptance PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/android-jni" "${CMAKE_CURRENT_LIST_DIR}/host_android" "${wrapper}/../libcrashlytics-connector")
+target_compile_options(android_jni_rate_acceptance PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(android_jni_rate_acceptance PRIVATE -Wl,--gc-sections)
+target_link_libraries(android_jni_rate_acceptance PRIVATE jdsp_core_test_hooks Threads::Threads)
+add_test(NAME android_jni_rate_acceptance COMMAND android_jni_rate_acceptance)
+set_tests_properties(android_jni_rate_acceptance PROPERTIES TIMEOUT 30)

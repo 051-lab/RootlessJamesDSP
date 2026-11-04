@@ -8,6 +8,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class EngineControlAccessTest {
+    @Test fun rejectedConfigurationPreservesMetadataAndCanRetry() {
+        val monitor = Any(); val access = EngineControlAccess(monitor) { 123L }
+        var reported = 48_000f; var notifications = 0; var attempts = 0
+        assertFalse(access.configureAndCommit({ attempts++; false }) { reported = 96_000f; notifications++ })
+        assertEquals(48_000f, reported, 0f); assertEquals(0, notifications)
+        assertTrue(access.configureAndCommit({ attempts++; true }) { reported = 96_000f; notifications++ })
+        assertEquals(96_000f, reported, 0f); assertEquals(1, notifications); assertEquals(2, attempts)
+    }
+
+    @Test fun detachedConfigurationCannotPublishEvenAfterNativeAcceptance() {
+        val monitor = Any(); var handle = 123L; val access = EngineControlAccess(monitor) { handle }
+        var committed = false
+        assertFalse(access.configureAndCommit({ synchronized(monitor) { handle = 0L }; true }) { committed = true })
+        assertFalse(committed)
+    }
+
     @Test(timeout = 15000) fun waitingNativeControlDoesNotHoldProcessingMonitor() {
         val pcm = Any()
         val entered = CountDownLatch(1); val release = CountDownLatch(1)

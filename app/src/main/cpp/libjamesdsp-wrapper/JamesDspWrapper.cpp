@@ -10,6 +10,7 @@
 #include <mutex>
 #include <new>
 #include <cstring>
+#include <climits>
 #include "SessionHandles.h"
 #include <vector>
 
@@ -292,6 +293,31 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setDirectSampli
     }
     JamesDSPSetDirectSampleRate(dsp, 1);
     JamesDSPSetSampleRate(dsp, sample_rate, force_refresh);
+}
+
+// Opt-in transactional acceptance for LocalEngine. Legacy void setters retain their ABI.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_configureSamplingRate(
+        JNIEnv* env,jobject obj,jlong self,jfloat sample_rate,jboolean direct)
+{
+    if(!std::isfinite(sample_rate) || sample_rate<1.f ||
+       static_cast<double>(sample_rate)>INT_MAX || (direct!=JNI_FALSE && direct!=JNI_TRUE))return false;
+    DECLARE_DSP_B
+    const int previousDirect=dsp->directSampleRate;
+    const bool asrc=!direct && (sample_rate<44100.f || sample_rate>48000.f);
+    float effective=sample_rate;
+    if(asrc) {
+        const int rounded=static_cast<int>(sample_rate);
+        if((rounded%48000==0 || 48000%rounded==0) && rounded!=48000)effective=48000;
+        else if((rounded%44100==0 || 44100%rounded==0) && rounded!=44100)effective=44100;
+        else effective=48000;
+    }
+    JamesDSPSetDirectSampleRate(dsp,direct);
+    JamesDSPSetSampleRate(dsp,sample_rate,0);
+    const bool accepted=dsp->trueSampleRate==sample_rate && dsp->fs==effective &&
+        bool(dsp->enableASRC)==asrc && bool(dsp->directSampleRate)==bool(direct);
+    if(!accepted)JamesDSPSetDirectSampleRate(dsp,previousDirect);
+    return accepted;
 }
 
 #ifdef JDSP_ANDROID_TEST_PROBES

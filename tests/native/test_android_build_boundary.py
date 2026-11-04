@@ -33,6 +33,15 @@ class BuildBoundaryTest(unittest.TestCase):
                 with self.assertRaises(ValueError): qualification.check_compile_commands(self.commands, self.core)
                 self.commands[0]['arguments'].remove(flag)
 
+    def test_later_clang_fp_aliases_cannot_override_strict_options(self):
+        for flag in ['-ffp-model=fast', '-ffp-model=aggressive', '-ffp-contract=fast',
+                     '-fno-honor-nans', '-fno-honor-infinities', '-fapprox-func']:
+            with self.subTest(flag=flag):
+                self.commands[0]['arguments'].append(flag)
+                with self.assertRaises(ValueError):
+                    qualification.check_compile_commands(self.commands, self.core)
+                self.commands[0]['arguments'].pop()
+
     def test_hooks_and_probes_are_not_ordinary(self):
         for flag in ['-DJDSP_TEST_HOOKS', '-DJDSP_ANDROID_TEST_PROBES=1']:
             with self.subTest(flag=flag):
