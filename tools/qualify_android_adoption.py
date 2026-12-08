@@ -15,7 +15,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 CORE_REPO = ROOT / 'app/src/main/cpp/libjamesdsp'
 CORE = CORE_REPO / 'Main/libjamesdsp/jni/jamesdsp/jdsp'
-QUALIFIED_CORE = '107045b9842cd00c296ae53df6949175da29d83d'
+QUALIFIED_CORE = '4cfbcb0dadfece8613618ab6719ca255eb70a992'
 UNSAFE = {'-Ofast', '-ffast-math', '-ffinite-math-only', '-funsafe-math-optimizations',
           '-fassociative-math', '-freciprocal-math', '-fno-signed-zeros',
           '-fno-honor-nans', '-fno-honor-infinities', '-fapprox-func'}
