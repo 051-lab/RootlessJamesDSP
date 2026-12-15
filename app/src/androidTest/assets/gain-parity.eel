@@ -1,0 +1,17 @@
+desc: JamesDSP gain parity signal
+trim:0<-12,0,0.5>Trim (dB)
+
+@init
+trim = 0;
+gain = 1;
+block_gain = 1;
+
+@slider
+gain = pow(10, trim * .05);
+
+@block
+block_gain = gain;
+
+@sample
+spl0 *= block_gain;
+spl1 *= block_gain;
